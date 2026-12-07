@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.0.0  26nov2026}{...}
+{* *! version 1.0.1  07dec2026}{...}
 {vieweralsosee "stcoxem postestimation" "help stcoxem_postestimation"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox" "help stcox"}{...}
@@ -91,15 +91,16 @@ frailty of each record's group{p_end}
 You must {cmd:stset} your data before using {cmd:stcoxem}; see
 {manhelp stset ST}.{p_end}
 {p 4 6 2}
-{it:varlist} may contain factor variables and time-series operators; see
-{help fvvarlist} and {help tsvarlist}. {it:varlist} may be omitted, which fits
-a model with frailty only.{p_end}
+{it:varlist} may contain factor variables; see {help fvvarlist}. {it:varlist}
+may be omitted, which fits a model with frailty only.{p_end}
 {p 4 6 2}
 {cmd:pweight}s are specified with {cmd:stset}, not with {cmd:stcoxem}; see
 {help stcoxem##weights:Weights}.{p_end}
 {p 4 6 2}
 See {help stcoxem postestimation} for features available after
 estimation.{p_end}
+{p 4 6 2}
+{cmd:stcoxem} requires Stata 19 or later.{p_end}
 
 {p 4 4 2}
 Typing {cmd:stcoxem} without arguments redisplays the last estimates;
@@ -212,7 +213,8 @@ model based (see {opt noplse}); the model-based variance of b is stored in
 {phang}
 {opt reps(#)} specifies the number of bootstrap replications; the default is
 {cmd:reps(50)}, the minimum 2. Replications that do not converge are dropped
-and counted in {cmd:e(boot_reps_maxiter)}.
+and counted in {cmd:e(boot_reps_maxiter)}. If fewer than two converge,
+{cmd:stcoxem} stops with an error; increase {opt maxiter()} or {opt reps()}.
 
 {phang}
 {opt bsseed(#)} sets the Mata random-number seed for {cmd:vce(bootstrap)}, so

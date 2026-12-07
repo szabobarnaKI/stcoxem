@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.0.0  26nov2026}{...}
+{* *! version 1.0.1  07dec2026}{...}
 {vieweralsosee "stcoxem" "help stcoxem"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox postestimation" "help stcox_postestimation"}{...}
@@ -157,7 +157,8 @@ estimator. {opt effects} and {opt atfrailty} use {cmd:stcoxem}'s frailties
 are computed by {cmd:stcox_p} for the Cox model with ln E(u) as an offset,
 evaluated at {cmd:e(b)} without iteration; this is the same baseline hazard
 and the same residuals. The results equal those of an unweighted fit on the
-data expanded by the weights.
+data expanded by the weights. A note is displayed if the recomputed frailties
+did not converge; the predictions are then approximate.
 
 {pstd}
 {bf:Statistics that use e(V).} {opt stdp}, {opt dfbeta}, {opt ldisplace},

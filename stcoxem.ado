@@ -1,7 +1,35 @@
-*! version 1.0.0  26nov2026  Barna Szabo-Soderberg (rev 55)
+*! version 1.0.1  07dec2026  Barna Szabo-Soderberg (rev 60)
 *! stcoxem.ado — Semiparametric Cox model with shared gamma frailty,
 *! fit by the Klein (1992) EM algorithm. Stata 19.0 / Mata.
 *!
+*! REV 60 (2026-12-07): B22: a fit that stops with an error leaves no
+*!   generate()/ufrailty() variable behind (before, a rerun could give r(110)):
+*!   both names are checked first, and the variables get their names only when
+*!   the results are posted.
+*! REV 59 (2026-12-07): B21: the theta M-step cannot loop endlessly on a missing
+*!   or out-of-range theta; the fit stops with r(498) instead (a safeguard: no
+*!   data are known that lead there).
+*! REV 58 (2026-12-07): B20: vce(bootstrap) with fewer than two converged
+*!   replications stops with a message and r(498) (before: r(504) "matrix has
+*!   missing values"); the new variables are dropped, earlier e() stays.
+*! REV 57 (2026-12-07): version 1.0.1 (revision_backlog.md B3 B12 B14 B16).
+*! - B16: time-series operators are refused by syntax, r(101), as stcox. They
+*!   were declared but never worked (r(5) "not sorted").
+*! - B14: predict after a weighted fit shows the note that the frailties did
+*!   not converge (stcoxem_p called stcoxem _lnu quietly).
+*! - B3: comment at Mtt corrected (Wi, not Wi^2). B12: help says Stata 19.
+*! REV 56 (2026-12-07): estimation fixes (revision_backlog.md B1 B2 B17-B19).
+*! - B17: the estimated terms are those Stata's _ms_omit_info does not flag, as
+*!   stcox. Before, every term with a b. component was fixed at 0, also where
+*!   stcox estimates it (interactions without main effects: c.x#i.f, i.f#i.g).
+*! - B19: the collinear term to omit is chosen as stcox does: variables are kept
+*!   before factor-variable terms, earlier before later (invsym() without an
+*!   order had chosen any pivot). Names of omitted terms: b. components keep b.,
+*!   the others get o (1b.f#c.x -> 1b.f#co.x), as stcox.
+*! - B18: a stratum without failures no longer stops the fit with r(3301), also
+*!   in bootstrap resamples and predict.
+*! - B1/B2: fewer than two shared() groups -> 198 (stcox's message); no failures
+*!   -> 498 (stcox reports a meaningless theta there).
 *! REV 55 (2026-11-26): accelerate(aitken) fixed. An Aitken jump is taken only
 *!   when the ratio of the last two steps, r = d1/d2, satisfies |r| < 1 (the
 *!   sequence contracts; Aitken's formula assumes it). From the cold start
@@ -255,7 +283,7 @@ program define Estimate, eclass
 
     * rev 49: default=none -- an optional varlist left empty otherwise
     * means _all (stcoxem, shared(id) took every variable; test log 003758)
-    syntax [varlist(default=none numeric fv ts)] [if] [in] , ///
+    syntax [varlist(default=none numeric fv)] [if] [in] , ///
         SHared(varname) ///
         [ STRata(varname) VCE(string) COXiter(integer 1) GENerate(name) ///
           MAXiter(integer -1) TOLerance(real 1e-8) LTOLerance(real 1e-7) noLOg DOTS ///
@@ -364,13 +392,31 @@ program define Estimate, eclass
     * forceshared; with forceshared a warning)
     _st_err_sharedgaps "`shared'" "`forceshared'" "`touse'"
 
-    * ---- factor-variable / time-series expansion ------------------------
+    * rev 56: at least two shared() groups (stcox's message and code; string
+    * shared() too) and at least one failure (B1, B2)
+    tempvar obsno
+    quietly gen `c(obs_t)' `obsno' = _n if `touse'
+    quietly summarize `obsno', meanonly
+    local firstobs = r(min)
+    capture assert `shared' == `shared'[`firstobs'] if `touse'
+    if !_rc {
+        di as smcl as err "{p}option {bf:shared()}: variable {bf:`shared'} must define more than one group{p_end}"
+        exit 198
+    }
+    drop `obsno'
+    quietly count if `touse' & _d == 1
+    if r(N) == 0 {
+        di as err "no failures"
+        exit 498
+    }
+
+    * ---- factor-variable expansion --------------------------------------
     * xvars_full (fvexpand) and xvars_full_revar (fvrevar, DEFAULT mode) are
     * built from the same expression, one token per term in the same order.
     * rev 49: the full list (base levels included) is kept as the e(b)
     * stripe, as in stcox; `fitpos' holds the positions of the estimated
-    * terms. A term is a base level if ANY of its #-components is (e.g.
-    * 1.drug#0b.DM), and fvexpand's own omitted terms (o.) are not fitted.
+    * terms: those _ms_omit_info does not flag, as stcox (rev 56, B17: a b.
+    * component alone does not mean that a term is not estimated).
     local K 0
     local fullnames
     local fitpos
@@ -393,12 +439,18 @@ program define Estimate, eclass
         }
         local K `nfull'
         local fullnames `xvars_full'
+        tempname bomit omit
+        matrix `bomit' = J(1, `nfull', 0)
+        matrix colnames `bomit' = `xvars_full'
+        _ms_omit_info `bomit'
+        matrix `omit' = r(omit)
+        local plainvar
         forvalues i = 1/`nfull' {
             local v  : word `i' of `xvars_full'
             local rv : word `i' of `xvars_full_revar'
-            local isbase = ustrregexm("`v'", "(^|#)[0-9]+b\.")
-            local isomit = ustrregexm("`v'", "(^|#)([0-9]+b?|c)?o[A-Za-z0-9]*\.")
-            if !`isbase' & !`isomit' {
+            if `omit'[1,`i'] == 0 {
+                * 1 = variable, 0 = factor-variable term (B19: kept last)
+                local plainvar `plainvar' `=(strpos("`v'", ".") == 0)'
                 local xvars_expand `xvars_expand' `v'
                 local xvars_revar  `xvars_revar'  `rv'
                 local fitpos       `fitpos' `i'
@@ -415,7 +467,7 @@ program define Estimate, eclass
     *      returns the positions (within the fitted terms) in local collinpos.
     if `p' > 0 {
         local collinpos
-        mata: stcoxem_collin("`xvars_revar'", "`touse'")
+        mata: stcoxem_collin("`xvars_revar'", "`touse'", "`plainvar'")
         if "`collinpos'" != "" {
             local keep_e
             local keep_r
@@ -426,7 +478,8 @@ program define Estimate, eclass
                 local fp : word `j' of `fitpos'
                 local isin : list j in collinpos
                 if `isin' {
-                    di as txt "note: `nm' omitted because of collinearity."
+                    local shown = ustrregexra("`nm'", "(?<=[0-9])bn?(?=\.)", "")
+                    di as txt "note: `shown' omitted because of collinearity."
                     local oname
                     OmitName `nm'
                     local newfull
@@ -542,27 +595,21 @@ program define Estimate, eclass
         local nosubjid 0
     }
 
-    * ---- optional per-record baseline-hazard output variable ----------
+    * ---- optional new variables: per-record baseline hazard, generate(), and
+    *      posterior mean frailty, ufrailty() (rev 34). rev 60 (B22): both names
+    *      are checked first; the values are kept in tempvars, renamed at the
+    *      end, so that an error or Break leaves no new variable behind ----
     local dogen = ("`generate'" != "")
-    if `dogen' {
-        confirm new variable `generate'
-        quietly gen double `generate' = .
-    }
-    else {
-        tempvar generate
-        quietly gen double `generate' = .
-    }
-
-    * ---- optional per-record posterior-mean-frailty output (rev 34) ----
     local doufrailty = ("`ufrailty'" != "")
-    if `doufrailty' {
-        confirm new variable `ufrailty'
-        quietly gen double `ufrailty' = .
+    if `dogen' confirm new variable `generate'
+    if `doufrailty' confirm new variable `ufrailty'
+    if `dogen' & "`generate'" == "`ufrailty'" {
+        di as err "generate() and ufrailty() must name different variables"
+        exit 110
     }
-    else {
-        tempvar ufrailty
-        quietly gen double `ufrailty' = .
-    }
+    tempvar genvar ufvar
+    quietly gen double `genvar' = .
+    quietly gen double `ufvar' = .
 
     * ---- rev 49: Mata writes its results to stcoxem_b/stcoxem_V/stcoxem_Vmb
     *      (rev <=48: b and V, which overwrote any user matrices so named);
@@ -575,8 +622,8 @@ program define Estimate, eclass
     mata: stcoxem_driver( ///
         "`xvars_revar'", "`sharedid'", "`stratid'", "`wt'", "`touse'", "`subjid'", ///
         `S', `maxiter', `coxiter', `tolerance', `ltolerance', `dolog', `dodots', `accelmode', ///
-        `vcemode', "`generate'", `reps', `bsseed', `usebswarm', `doplci', `level', ///
-        `doplse', "`ufrailty'", "`clid'", `dolrtest')
+        `vcemode', "`genvar'", `reps', `bsseed', `usebswarm', `doplci', `level', ///
+        `doplse', "`ufvar'", "`clid'", `dolrtest')
 
     * ---- copy r() at once: later commands overwrite it ----
     local rlist theta ll N_orig N_subj N_clust N_clust_vce H0mean iter converged ///
@@ -612,11 +659,14 @@ program define Estimate, eclass
         capture matrix drop `m'
     }
 
-    if `dogen' {
-        label variable `generate' "record-level Breslow baseline cumulative hazard, stcoxem"
-    }
-    if `doufrailty' {
-        label variable `ufrailty' "record-level posterior mean frailty E[u|data] (shared() cluster), stcoxem"
+    * rev 58 (B20): no bootstrap variance from fewer than two replications
+    if `vcemode' == 3 {
+        if `R_boot_reps_used' < 2 {
+            di as err "insufficient bootstrap replications: " `R_boot_reps_used' ///
+                " of " `R_boot_reps' " converged, at least 2 are needed"
+            di as err "increase maxiter() (now `maxiter') or reps()"
+            exit 498
+        }
     }
 
     * ---- group information (records per shared() group, as stcox_fr) ----
@@ -851,6 +901,14 @@ program define Estimate, eclass
     ereturn local cmd2      "stcox"
     ereturn local cmd       "stcox_fr"
 
+    * -- rev 60 (B22): the new variables get their names now
+    label variable `genvar' "record-level Breslow baseline cumulative hazard, stcoxem"
+    label variable `ufvar' "record-level posterior mean frailty E[u|data] (shared() cluster), stcoxem"
+    nobreak {
+        if `dogen' rename `genvar' `generate'
+        if `doufrailty' rename `ufvar' `ufrailty'
+    }
+
     if `nosubjid' {
         di as txt "(no id() in -stset-: each record is treated as its own" ///
             " subject for e(H0mean) and e(N_sub))"
@@ -864,7 +922,8 @@ end
 * fixed point at the fitted values, stored in a new double variable for
 * e(sample). Used by stcoxem_p (predict after weighted fits): effects,
 * atfrailty, and the offset of the plain-Cox view for refit statistics.
-* Called as -stcoxem _lnu newvar-; leaves e() unchanged.
+* Called as -stcoxem _lnu newvar-; leaves e() unchanged. Prints nothing but
+* the non-convergence note, so stcoxem_p calls it without quietly (rev 57).
 * ---------------------------------------------------------------------
 program define LnU
     syntax newvarname
@@ -896,7 +955,7 @@ end
 
 * ---------------------------------------------------------------------
 * rev 49: name of an omitted term: 1.drug -> 1o.drug, c.age -> co.age,
-* x -> o.x, L.x -> oL.x, each #-component of an interaction alike.
+* x -> o.x, each #-component of an interaction alike.
 * Returned in the caller's local oname.
 * ---------------------------------------------------------------------
 program define OmitName
@@ -909,14 +968,16 @@ program define OmitName
             local out `out'#
             continue
         }
-        if ustrregexm("`c'", "^([0-9]+)n?\.(.+)") {
+        * rev 56: a base component keeps its b., as stcox (1b.f#c.x -> 1b.f#co.x)
+        if ustrregexm("`c'", "^[0-9]+b\.") & strpos("`term'", "#") {
+            local out `out'`c'
+            continue
+        }
+        if ustrregexm("`c'", "^([0-9]+)(?:bn|n)?\.(.+)") {
             local c = ustrregexs(1) + "o." + ustrregexs(2)
         }
         else if ustrregexm("`c'", "^c\.(.+)") {
             local c = "co." + ustrregexs(1)
-        }
-        else if ustrregexm("`c'", "^([A-Za-z][A-Za-z0-9]*)\.(.+)") {
-            local c = "o" + ustrregexs(1) + "." + ustrregexs(2)
         }
         else local c = "o.`c'"
         local out `out'`c'
@@ -997,10 +1058,14 @@ program define Display
         di as txt %12s "_t" " {c |} " %10s "`lbl'" "   (no standard errors: vce(none))"
         di as txt "{hline `w1'}{c +}{hline `wrest'}"
         local bnames : colfullnames `b'
+        tempname omit
+        _ms_omit_info `b'
+        matrix `omit' = r(omit)
         forvalues i = 1/`K' {
             local nm : word `i' of `bnames'
-            local isbase = ustrregexm("`nm'", "(^|#)[0-9]+b\.")
-            local isomit = ustrregexm("`nm'", "(^|#)([0-9]+b?|c)?o[A-Za-z0-9]*\.")
+            * rev 56: not estimated = flagged by _ms_omit_info (B17)
+            local isomit = ustrregexm("`nm'", "(^|#)([0-9]+b?|c)?o[A-Za-z0-9]*\.") & `omit'[1,`i']
+            local isbase = !`isomit' & `omit'[1,`i']
             local show = cond("`hr'" == "", exp(`b'[1,`i']), `b'[1,`i'])
             if `isbase' {
                 di as txt %12s abbrev("`nm'", 12) " {c |} " as res %10.0g `show' as txt "  (base)"
@@ -1131,9 +1196,15 @@ mata set matastrict off
 // columns (same keep-the-first rule as _rmcoll). Positions are returned in
 // the caller's local collinpos.
 // ---------------------------------------------------------------------
-void stcoxem_collin(string scalar xvars, string scalar touse)
+// rev 56 (B19): which of several collinear columns is kept: plain[j] = 1
+// (a variable) before 0 (a factor-variable term), then the typed order, as
+// stcox. The columns are put in that order and invsym() told to pivot in it
+// (without an order it picks any pivot).
+void stcoxem_collin(string scalar xvars, string scalar touse, string scalar plainvar)
 {
     real matrix X, XX
+    real colvector pv, o
+    real rowvector dropd
     real rowvector nrm, nrm0, bad
     real scalar j
     string scalar out
@@ -1146,9 +1217,15 @@ void stcoxem_collin(string scalar xvars, string scalar touse)
     bad  = (nrm :<= 1e-12 :* (nrm0 :+ 1))
     for (j=1; j<=cols(X); j++) {
         if (!bad[j]) X[.,j] = X[.,j] / nrm[j]
+        else         X[.,j] = J(rows(X), 1, 0)
     }
     XX = cross(X, X)
-    bad = bad :| (diagonal(invsym(XX))' :== 0)
+    pv = strtoreal(tokens(plainvar))'
+    o  = order((-pv, (1::cols(X))), (1,2))
+    XX = XX[o, o]
+    dropd = J(1, cols(X), 0)
+    dropd[o'] = (diagonal(invsym(XX, (1..cols(X)))) :== 0)'
+    bad = bad :| dropd
     out = ""
     for (j=1; j<=cols(X); j++) {
         if (bad[j]) out = out + " " + strofreal(j)
@@ -1283,6 +1360,8 @@ real scalar stcoxem_theta_step(real vector w1, real vector w2,
             gp = a - trigamma(a)*a^2
         };
         step = g/gp
+        // rev 59 (B21): otherwise the halving below may never end
+        if (step >= . | theta <= 1e-8 | theta > 1e6) return(.)
         while (theta - step <= 1e-8 | theta - step > 1e6) step = step/2
         theta = theta - step
         if (abs(step) < tol) break;
@@ -1607,6 +1686,15 @@ void stcoxem_stratum_pass(
         i = k
     }
 
+    // rev 56 (B18): no failures in this stratum: no baseline hazard (nev = 0
+    // makes 1::nev the vector (1\0), a subscript error)
+    if (nev == 0) {
+        rowH0diff = J(n,1,0)
+        rowDbar1  = J(n,(dosens ? p : 0),0)
+        if (!dosens) rowSbar1 = J(n,0,0)
+        return
+    }
+
     evtimes = evtimes[1::nev]
     incr    = incr[1::nev]
     cumincr = runningsum(incr)
@@ -1803,6 +1891,11 @@ void stcoxem_em_core(
         // ---- theta M-step (skipped when fixtheta) ----
         thetaold = theta
         if (!fixtheta) theta = stcoxem_theta_step(w1, w2, Wi, theta, 100, 1e-10)
+        // rev 59 (B21): the callers report a missing theta
+        if (theta >= .) {
+            converged = 0
+            break
+        };
 
         // ---- EM acceleration: 2=squarem (default), 1=aitken, 0=none ----
         real scalar jumped
@@ -2219,6 +2312,10 @@ void stcoxem_driver(
         maxiter, coxiter, tol, ltol, accelmode, 0, dolog, dodots, J(p,1,0), 0.5,
         beta, theta, iter, converged, H0diff_all, Hi, Di, ll, offset,
         n_theta_att, n_theta_acc, n_beta_att, n_beta_acc, n_sq_att, n_sq_acc)
+    if (theta >= .) {
+        errprintf("theta became missing during the EM; the model cannot be fit\n")
+        exit(498)
+    }
     if (p>0) {
         if (hasmissing(beta)) {
             errprintf("coefficients not identified during the EM (covariates" +
@@ -2431,8 +2528,8 @@ void stcoxem_driver(
             bi = Hi[kk] + a2
             missing_i[kk] = ai/bi^2 - 2/bi + trigamma(ai)
         }
-        // Mtt = Var(complete-data score | data) = sum_i Wi^2*Var(score_i|data)
-        // (Wi^2, fixed rev 16; only matters under pweight).
+        // Mtt = Var(complete-data score | data) = sum_i Wi*Var(score_i|data):
+        // weight Wi = Wi independent copies of the group (rev 41; test t7).
         Mtt = (1/theta^4) * sum(Wi :* missing_i)
 
         if (p>0) {
@@ -2635,10 +2732,7 @@ void stcoxem_driver(
                " (maxiter = %g)\n", avg_iter, maxiter)
 
         if (nboot_used < 2) {
-            printf("  WARNING: vce(bootstrap) had only %g of %g replicates" +
-                   " converge to a usable estimate; results below are" +
-                   " unreliable -- consider more reps or checking why" +
-                   " replicates are failing to converge.\n", nboot_used, reps)
+            // the ado stops with r(498) (rev 58)
             se_theta = .
             if (p>0) Vbeta = J(p,p,.)
         }

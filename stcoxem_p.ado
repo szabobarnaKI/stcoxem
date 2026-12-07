@@ -1,4 +1,4 @@
-*! version 1.0.0  26nov2026  Barna Szabo-Soderberg (stcoxem rev 52)
+*! version 1.0.1  07dec2026  Barna Szabo-Soderberg (stcoxem rev 57)
 *! stcoxem_p.ado -- predict after stcoxem with weights (rev 51, 2026-11-26)
 *!
 *! Set as e(predict) by stcoxem for pweighted fits only (unweighted fits use
@@ -74,7 +74,7 @@ program stcoxem_p, sort
     * ---- refit statistics: stcox_p on a plain-Cox view with offset ln u
     *      (held results come back when this program ends, also on error)
     tempvar lnu
-    quietly stcoxem _lnu `lnu'
+    stcoxem _lnu `lnu'
     tempname hold
     _estimates hold `hold', copy restore
     MaskCox `lnu'
@@ -91,11 +91,21 @@ program MaskCox, eclass
 end
 
 
+* base statistic `type' at frailty 1 (held results come back at the end)
+program BaseStat
+    args newvar lnu type
+    tempname hold
+    _estimates hold `hold', copy restore
+    MaskCox `lnu'
+    quietly stcox_p double `newvar', `type'
+end
+
+
 program Effects
     syntax newvarname [if] [in]
     marksample touse, novarlist
     tempvar lnu
-    quietly stcoxem _lnu `lnu'
+    stcoxem _lnu `lnu'
     if e(theta) < 1e-12 {
         gen `typlist' `varlist' = . if `touse'
     }
@@ -109,13 +119,8 @@ end
 program AtFrail
     syntax newvarname [if] [in], type(string) [ ATFRAILty1 ATFRAILty(string) ]
     marksample touse, novarlist
-    tempvar frailty tvar
-    if "`atfrailty1'" != "" {
-        tempvar lnu
-        quietly stcoxem _lnu `lnu'
-        quietly gen double `frailty' = exp(`lnu')
-    }
-    else {
+    tempvar frailty tvar lnu
+    if "`atfrailty1'" == "" {
         * validation as stcox_p
         capture confirm number `atfrailty'
         if _rc {
@@ -141,7 +146,11 @@ program AtFrail
         }
         quietly gen double `frailty' = `atfrailty'
     }
-    quietly predict double `tvar', `type'
+    * rev 57: ln u is solved for once, not quietly, so that its
+    * non-convergence note is shown (before: again inside a quiet predict)
+    stcoxem _lnu `lnu'
+    if "`atfrailty1'" != "" quietly gen double `frailty' = exp(`lnu')
+    BaseStat `tvar' `lnu' `type'
     if "`type'" == "basesurv" {
         gen `typlist' `varlist' = `tvar'^`frailty' if `touse'
     }

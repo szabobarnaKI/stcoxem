@@ -1,4 +1,5 @@
-* stcoxem_cert.do -- certification script for stcoxem 1.0.0 (rev 55, 2026-11-26)
+* stcoxem_cert.do -- certification script for stcoxem 1.0.1 (rev 60, 2026-12-07)
+* 1.0.1: c12-c20, the items of revision_backlog.md (B numbers); SUMMARY block
 * rev 55: Aitken probe removed from c0; c11 asserts that accelerate(aitken),
 *   squarem and none converge to the same theta on simulated and registry data.
 * rev 53: simulated data without delayed entry by default (stcox refuses
@@ -25,7 +26,12 @@
 *   c9 (optional) registry test set vs stcox, shared()
 *   c10 delayed entry: 498 without forceshared; with it vs stcox forceshared
 *   c0 (informational) EM iterations by tolerance and acceleration
-*   c11 squarem, aitken, none all converge to the tight solution
+*   c11 squarem, aitken, none all converge to the tight solution (B6 B7)
+*   c12 B1 B2 input checks            c13 B17 B19 terms as stcox
+*   c14 B18 strata without failures   c15 B14 predict's note
+*   c16 B20 bootstrap                 c17 B21 theta out of range
+*   c18 B22 generate()/ufrailty()     c19 B4 theta row
+*   c20 B3 B5 B9 B10 B11 B12 B16
 
 version 19
 clear all
@@ -36,6 +42,7 @@ global TDIR     "C:\Barna\PhD/ado development/stcoxem/most recent"
 global REALDATA "$TDIR/test_set.dta"
 global TIGHT    "tolerance(1e-11) maxiter(5000)"
 global FAILED   ""
+global C_DONE   ""
 global PNGS     ""
 local logf "$TDIR/stcoxem_cert.log"
 
@@ -44,6 +51,10 @@ log using "`logf'", text replace name(tlog)
 di as txt "Stata " c(stata_version) "  " c(os) "  " c(current_date) " " c(current_time)
 
 * ---- package from $TDIR, first on the ado path ----
+* ($TDIR is taken off again at the end only if it was not there before)
+local tdn = lower(subinstr("$TDIR", char(92), "/", .))
+local apn = lower(subinstr(`"`c(adopath)'"', char(92), "/", .))
+local had = strpos(`"`apn'"', "`tdn'") > 0
 adopath ++ "$TDIR"
 capture noisily which stcoxem
 capture noisily which stcoxem_p
@@ -148,6 +159,7 @@ program define runtest
         global FAILED $FAILED `0'
     }
     else di as res "`0' passed"
+    global C_DONE $C_DONE `0'
 end
 
 * ======================= tests ==========================================
@@ -158,7 +170,7 @@ program define c1
     local f `"`r(fn)'"'
     mata: l_ = cat(st_local("f")); st_local("v1", l_[1])
     di as txt "  first line: `v1'"
-    check "a: version 1.0.0 loaded" strpos(`"`v1'"', "version 1.0.0") > 0
+    check "a: version 1.0.1, rev 60 loaded" strpos(`"`v1'"', "version 1.0.1") > 0 & strpos(`"`v1'"', "(rev 60)") > 0
     findfile stcoxem_p.ado
     findfile stcoxem.sthlp
     findfile stcoxem_postestimation.sthlp
@@ -568,8 +580,452 @@ program define c11
     }
 end
 
+* ---- helpers for c12-c20 (from test_stcoxem.do) ----
+* logtxt command: runs it and keeps its output in global S_LOGTXT
+capture program drop logtxt
+program define logtxt
+    tempfile lf
+    local ls = c(linesize)
+    quietly set linesize 160
+    quietly log using `"`lf'"', text replace name(tlogcap)
+    capture noisily `0'
+    local rc = _rc
+    quietly log close tlogcap
+    quietly set linesize `ls'
+    mata: st_global("S_LOGTXT", invtokens(cat(st_local("lf"))', " "))
+    if `rc' exit `rc'
+end
+
+capture program drop has
+program define has
+    args lbl txt
+    mata: st_local("in", strofreal(strpos(st_global("S_LOGTXT"), st_local("txt")) > 0))
+    di as txt "  `lbl': " cond(`in', "found", "NOT found") `" [`txt']"'
+    assert `in'
+end
+
+capture program drop hasnot
+program define hasnot
+    args lbl txt
+    mata: st_local("in", strofreal(strpos(st_global("S_LOGTXT"), st_local("txt")) > 0))
+    di as txt "  `lbl': " cond(`in', "found (unexpected)", "absent") `" [`txt']"'
+    assert !`in'
+end
+
+* isnew "label" names: these variables do not exist
+capture program drop isnew
+program define isnew
+    gettoken lbl 0 : 0
+    foreach v of local 0 {
+        capture confirm variable `v', exact
+        local rc = _rc
+        di as txt "  `lbl': `v' " cond(`rc', "absent", "PRESENT")
+        assert `rc' != 0
+    }
+end
+
+* sets e(theta)
+capture program drop settheta
+program define settheta, eclass
+    args th
+    ereturn scalar theta = `th'
+end
+
+* defines the ado's Mata functions interactively ("drop": drops them)
+capture program drop matafromado
+program define matafromado
+    args what
+    capture mata: mata drop stcoxem_*()
+    if "`what'" == "drop" exit
+    quietly findfile stcoxem.ado
+    local fn `"`r(fn)'"'
+    tempfile mf
+    mata: u_L = cat(st_local("fn")); u_s = strtrim(u_L); u_a = selectindex(u_s :== "mata:"); u_e = selectindex(u_s :== "end")
+    mata: u_e = select(u_e, u_e :> u_a[1]); u_fh = fopen(st_local("mf"), "w"); fput(u_fh, "version 19")
+    mata: for (u_i = u_a[1]; u_i <= u_e[1]; u_i++) fput(u_fh, u_L[u_i]); fclose(u_fh)
+    quietly run `"`mf'"'
+end
+
+* C12 (B1 B2): one group, one observation
+capture program drop c12
+program define c12
+    simdata
+    quietly replace gid = 1
+    rcis "a: one shared() group (rev 56, B1)" 198 stcoxem x1 x2 i.x3, shared(gid) nolog
+    simdata
+    quietly keep in 1
+    rcis "b: one observation (rev 56, B2)" 198 stcoxem x1 x2 i.x3, shared(gid) nolog
+end
+
+* C13 (B17 B19): factor-variable terms and omitted terms as stcox
+capture program drop c13
+program define c13
+    tempname bs be
+    simdata
+    gen double zc1 = x1*(x3 == 1)
+    gen byte zf2 = (x3 == 2 & x2 == 0)
+    gen double x1c = x1
+    gen byte fb = cond(x3 == 1, 1, mod(id, 2))
+    local m1 c.x1#i.x3 x2
+    local m2 i.x3#i.x2
+    local m3 ibn.x3 x1
+    local m4 c.x1#i.x3 zc1
+    local m5 zf2 i.x3#i.x2
+    local m6 x1c c.x1#i.x3
+    local m7 i.x3##i.fb
+    forvalues k = 1/7 {
+        quietly stcox `m`k'', shared(gid) breslow
+        matrix `bs' = e(b)
+        quietly stcoxem `m`k'', shared(gid) nolog $TIGHT vce(none) nolrtest
+        matrix `be' = e(b)
+        local ns : colnames `bs'
+        local ne : colnames `be'
+        di as txt "  a`k' stcox:   `ns'" _n "     stcoxem: `ne'"
+        check "a`k': column names == stcox's" "`ne'" == "`ns'"
+        cmpm `be' `bs' 1e-5 "a`k': b vs stcox"
+    }
+    * postestimation and the Wald test with an estimated 1b. term
+    quietly stcox `m1', shared(gid) breslow
+    local df = e(df_m)
+    quietly predict double xs, xb
+    quietly predict double ms, mgale
+    quietly stcoxem `m1', shared(gid) nolog $TIGHT
+    check "b: e(df_m) == stcox's" e(df_m) == `df'
+    quietly predict double xe, xb
+    quietly predict double me, mgale
+    cmpv xe xs 1e-5 "b: predict xb vs stcox"
+    cmpv me ms 1e-5 "b: predict mgale vs stcox"
+    * labels of the vce(none) table; the note names the term without b.
+    logtxt stcoxem `m1', shared(gid) nolog vce(none) nolrtest
+    mata: st_numscalar("u_n", strpos(st_global("S_LOGTXT"), "(base)") + strpos(st_global("S_LOGTXT"), "(omitted)"))
+    check "c: vce(none) table: 1b.x3#c.x1 is estimated" scalar(u_n) == 0
+    logtxt stcoxem `m4', shared(gid) nolog vce(none) nolrtest
+    mata: st_numscalar("u_n", strpos(st_global("S_LOGTXT"), "(omitted)"))
+    check "d: vce(none) table: collinear term (omitted)" scalar(u_n) > 0
+    mata: st_numscalar("u_n", strpos(st_global("S_LOGTXT"), "note: 1.x3#c.x1 omitted because of collinearity"))
+    check "d: note names 1.x3#c.x1" scalar(u_n) > 0
+    logtxt stcoxem i.x3 x1, shared(gid) nolog vce(none) nolrtest
+    mata: st_numscalar("u_n", strpos(st_global("S_LOGTXT"), "(base)"))
+    check "e: vce(none) table: 1b.x3 (base)" scalar(u_n) > 0
+    quietly stcoxem `m1', shared(gid) nolog vce(bootstrap) reps(3) bsseed(1)
+    check "f: bootstrap with an estimated 1b. term" e(boot_reps) == 3
+end
+
+* C14 (B18, B1 B2): strata without failures; input checks
+capture program drop c14
+program define c14
+    tempname b V sc
+    simdata
+    sort gid id
+    by gid: gen byte cand = (_n == 1) & d == 0 & _N > 1
+    by gid: gen byte candf = (_n == 1) & d == 1 & _N > 1
+    gen int nc = sum(cand)
+    gen int ncf = sum(candf)
+    gen byte st_a = cond(cand & nc <= 20, 3, 1 + mod(id, 2))
+    gen byte st_r = cond(candf & ncf == 1, 3, st_a)
+    gen byte st_c = cond(cand & nc == 1, 3, 1 + mod(id, 2))
+    quietly count if st_a == 3
+    check "a0: 20 records form stratum 3" r(N) == 20
+    foreach vce in oim robust {
+        quietly stcoxem x1 x2 i.x3 if st_a < 3, shared(gid) strata(st_a) nolog $TIGHT vce(`vce')
+        matrix `b' = e(b)
+        matrix `V' = e(V)
+        foreach s in theta se_theta ll ll_c {
+            tempname r_`s'
+            scalar `r_`s'' = e(`s')
+        }
+        local n = e(N)
+        quietly stcoxem x1 x2 i.x3, shared(gid) strata(st_a) nolog $TIGHT vce(`vce')
+        check "a: the failure-free stratum is in the sample" e(N) == `n' + 20 & e(N_strata) == 3
+        tempname b2 V2
+        matrix `b2' = e(b)
+        matrix `V2' = e(V)
+        cmpm `b2' `b' 1e-7 "a: `vce': b unchanged"
+        cmpm `V2' `V' 1e-7 "a: `vce': V unchanged"
+        cmps e(theta) `r_theta' 1e-7 "a: `vce': theta unchanged"
+        cmps e(se_theta) `r_se_theta' 1e-4 "a: `vce': se_theta unchanged"
+        cmps e(ll) `r_ll' 1e-9 "a: `vce': ll unchanged"
+        cmps e(ll_c) `r_ll_c' 1e-9 "a: `vce': ll_c unchanged"
+    }
+    rcis "b: no covariates" 0 stcoxem, shared(gid) strata(st_a) nolog vce(none)
+    rcis "c: one-record stratum, censored" 0 stcoxem x1 x2 i.x3, shared(gid) strata(st_c) nolog vce(none)
+    quietly stcoxem x1 x2 i.x3, shared(gid) strata(st_r) nolog vce(bootstrap) reps(10) bsseed(1)
+    di as txt "  d: bootstrap replications used: " e(N_reps)
+    check "d: bootstrap with a rare-failure stratum" e(N_reps) >= 5
+    * predict after a weighted fit solves for the frailties itself
+    quietly stset y [pw=w], failure(d) id(id) time0(t0)
+    quietly stcoxem x1 x2 i.x3 if st_a < 3, shared(gid) strata(st_a) nolog $TIGHT vce(none)
+    quietly predict double e1 if e(sample), effects
+    quietly stcoxem x1 x2 i.x3, shared(gid) strata(st_a) nolog $TIGHT vce(none)
+    quietly predict double e2 if e(sample), effects
+    quietly replace e2 = . if st_a == 3
+    cmpv e2 e1 1e-6 "e: weighted: predict effects unchanged"
+    * input checks
+    simdata
+    gen byte one = 1
+    gen str3 ones = "a"
+    rcis "f: string shared(), one group" 198 stcoxem x1, shared(ones) nolog
+    rcis "g: one group and no failures" 198 stcoxem x1 if d == 0, shared(one) nolog
+    rcis "h: no failures in the sample" 498 stcoxem x1 if d == 0, shared(gid) nolog
+    quietly summarize gid, meanonly
+    local glast = r(max)
+    rcis "i: one group in the if sample" 198 stcoxem x1 if gid == `glast', shared(gid) nolog
+end
+
+* C15 (B14): predict notes frailties that did not converge
+capture program drop c15
+program define c15
+    local note "frailties at the estimates did not converge"
+    simdata
+    quietly keep if gid <= 8
+    quietly stset y [pweight=w], failure(d) id(id)
+    quietly stcoxem x1, shared(gid) nolog vce(none) nolrtest
+    check "a: e(predict) stcoxem_p" "`e(predict)'" == "stcoxem_p"
+    settheta 0.6
+    logtxt predict double e1, effects
+    hasnot "b: effects, converged: no note" "`note'"
+    logtxt predict double s1, basesurv atfrailty
+    hasnot "c: basesurv atfrailty, converged: no note" "`note'"
+    check "d: e() restored" "`e(cmd)'" == "stcox_fr" & "`e(shared)'" == "gid" & "`e(predict)'" == "stcoxem_p"
+    quietly predict double s0, basesurv
+    gen double s0u = s0^exp(e1)
+    cmpv s1 s0u 1e-10 "e: basesurv atfrailty == basesurv^u"
+    settheta 1e6
+    logtxt predict double e2, effects
+    has "f: effects: note" "`note'"
+    logtxt predict double m2, mgale
+    has "g: mgale: note" "`note'"
+    logtxt predict double s2, basesurv atfrailty
+    has "h: basesurv atfrailty: note" "`note'"
+    logtxt predict double s3, basesurv atfrailty(2)
+    has "i: basesurv atfrailty(2): note" "`note'"
+end
+
+* C16 (B20): bootstrap with fewer than two usable replications
+capture program drop c16
+program define c16
+    local bs vce(bootstrap) reps(3) bsseed(1)
+    simdata
+    quietly regress x1 x2
+    capture noisily logtxt stcoxem x1, shared(gid) nolog nolrtest `bs' maxiter(1) generate(h16) ufrailty(u16)
+    local rc = _rc
+    check "a: no replication converged: 498" `rc' == 498
+    has "a: message" "insufficient bootstrap replications: 0 of 3 converged"
+    has "a: hint" "increase maxiter() (now 1) or reps()"
+    check "b: earlier e() kept" "`e(cmd)'" == "regress"
+    capture confirm variable h16
+    local rc1 = _rc
+    capture confirm variable u16
+    local rc2 = _rc
+    check "c: generate() and ufrailty() variables dropped" `rc1' != 0 & `rc2' != 0
+    rcis "d: no covariates" 498 stcoxem, shared(gid) nolog nolrtest `bs' maxiter(1)
+    * exactly one, then two usable: maxiter() from the iterations needed
+    quietly stcoxem x1, shared(gid) nolog nolrtest `bs' maxiter(5000)
+    check "e: all 3 converge" e(N_reps) == 3
+    tempname it
+    matrix `it' = e(boot_iter_all)
+    mata: u_it = sort(vec(st_matrix(st_local("it"))), 1); st_numscalar("u_i1", u_it[1]); st_numscalar("u_i2", u_it[2])
+    di as txt "  e: iterations: smallest " scalar(u_i1) ", second " scalar(u_i2)
+    check "e: iterations differ" scalar(u_i2) > scalar(u_i1) + 1
+    local m1 = scalar(u_i2) - 1
+    local m2 = scalar(u_i2) + 1
+    rcis "f: one usable replication" 498 stcoxem x1, shared(gid) nolog nolrtest `bs' maxiter(`m1')
+    quietly stcoxem x1, shared(gid) nolog nolrtest `bs' maxiter(`m2')
+    check "g: two usable replications are enough" inlist(e(N_reps), 2, 3) & _se[x1] > 0 & !missing(_se[x1])
+end
+
+* C17 (B21): missing or out-of-range theta ends the EM
+capture program drop c17
+program define c17
+    matafromado
+    mata: u_o = J(4,1,1); u_z = J(4,1,0)
+    mata: st_numscalar("u_a", stcoxem_theta_step(u_o, u_z, u_o, ., 100, 1e-10))
+    check "a: theta missing" missing(scalar(u_a))
+    mata: st_numscalar("u_a", stcoxem_theta_step(u_o, u_z, u_o, 1e-9, 100, 1e-10))
+    check "b: theta below 1e-8" missing(scalar(u_a))
+    mata: st_numscalar("u_a", stcoxem_theta_step(u_o, u_z, u_o, 2e6, 100, 1e-10))
+    check "c: theta above 1e6" missing(scalar(u_a))
+    mata: st_numscalar("u_a", stcoxem_theta_step(u_o, u_z, u_z, 0.5, 100, 1e-10))
+    check "d: weights sum to 0" missing(scalar(u_a))
+    mata: st_numscalar("u_a", stcoxem_theta_step(1.2*u_o, u_z, u_o, 0.5, 100, 1e-10))
+    check "e: an ordinary step is not missing" scalar(u_a) > 1e-8 & scalar(u_a) < 1e6
+    * the EM itself (3 groups of 2, no covariates) started at a missing theta
+    mata: u_b = u_t = u_it = u_cv = u_H0 = u_Hi = u_Di = u_ll = u_of = u_n1 = u_n2 = u_n3 = u_n4 = u_n5 = u_n6 = .
+    mata: stcoxem_em_core(J(6,1,0), (1::6), (1\1\0\1\1\0), J(6,1,1), (1\1\2\2\3\3), 3, J(6,1,1), 1, J(6,0,.), 0, 6, 50, 1, 1e-6, 1e-7, 2, 0, 0, 0, J(0,1,.), ., u_b, u_t, u_it, u_cv, u_H0, u_Hi, u_Di, u_ll, u_of, u_n1, u_n2, u_n3, u_n4, u_n5, u_n6)
+    mata: st_numscalar("u_t", u_t); st_numscalar("u_it", u_it); st_numscalar("u_cv", u_cv)
+    di as txt "  f: EM from a missing theta: theta " scalar(u_t) "  iterations " scalar(u_it) "  converged " scalar(u_cv)
+    check "f: stops at once, not converged" missing(scalar(u_t)) & scalar(u_it) == 1 & scalar(u_cv) == 0
+    matafromado drop
+end
+
+* C18 (B22): no generate()/ufrailty() variable left after an error
+capture program drop c18
+program define c18
+    simdata
+    gen byte z1 = x3 == 1
+    quietly regress x1 x2
+    unab v0 : _all
+    local o shared(gid) nolog nolrtest vce(none)
+    * a-c: names
+    rcis "a: ufrailty() exists" 110 stcoxem x1, `o' generate(h18) ufrailty(x2)
+    isnew "a" h18
+    rcis "b: generate() exists" 110 stcoxem x1, `o' generate(x2) ufrailty(u18)
+    isnew "b" u18
+    capture noisily logtxt stcoxem x1, `o' generate(h18) ufrailty(h18)
+    local rc = _rc
+    check "c: same name twice: 110" `rc' == 110
+    has "c: message" "generate() and ufrailty() must name different variables"
+    isnew "c" h18
+    * d: error inside Mata, twice (z1 is constant within the strata)
+    rcis "d: not identified" 459 stcoxem z1 x1, `o' strata(x3) generate(h18) ufrailty(u18)
+    isnew "d" h18 u18
+    rcis "d: again" 459 stcoxem z1 x1, `o' strata(x3) generate(h18) ufrailty(u18)
+    * e: nothing else changed
+    unab v1 : _all
+    check "e: same variables" "`v1'" == "`v0'"
+    check "e: earlier e() kept" "`e(cmd)'" == "regress"
+    * f: success
+    quietly stcoxem x1 if x2 == 0, `o' generate(h18) ufrailty(u18)
+    unab v1 : _all
+    check "f: the two new variables, in order" "`v1'" == "`v0' h18 u18"
+    local ty1 : type h18
+    local ty2 : type u18
+    check "f: double" "`ty1'" == "double" & "`ty2'" == "double"
+    local l1 : variable label h18
+    local l2 : variable label u18
+    check "f: labels" strpos("`l1'", "baseline cumulative hazard") > 0 & strpos("`l2'", "posterior mean frailty") > 0
+    quietly count if missing(h18) == e(sample) | missing(u18) == e(sample)
+    check "f: filled exactly in e(sample)" r(N) == 0
+    quietly summarize u18, meanonly
+    check "f: frailties positive and not constant" r(min) > 0 & r(max) > r(min)
+    * g: one option at a time gives the same values; neither gives none
+    quietly stcoxem x1 if x2 == 0, `o' generate(h18b)
+    unab v1 : _all
+    check "g: generate() only" "`v1'" == "`v0' h18 u18 h18b"
+    cmpv h18 h18b 1e-12 "g: same baseline"
+    quietly stcoxem x1 if x2 == 0, `o' ufrailty(u18b)
+    unab v1 : _all
+    check "g: ufrailty() only" "`v1'" == "`v0' h18 u18 h18b u18b"
+    cmpv u18 u18b 1e-12 "g: same frailties"
+    quietly stcoxem x1 if x2 == 0, `o'
+    unab v1 : _all
+    check "h: neither" "`v1'" == "`v0' h18 u18 h18b u18b"
+end
+
+* C19 (B4): theta row and notes
+capture program drop c19
+program define c19
+    simdata
+    logtxt stcoxem x1 x2 i.x3, shared(gid) nolog
+    local s : di %9.0g e(se_theta)
+    local t : di %9.0g e(theta)
+    has "a: theta in the theta row" `"theta |  `t'"'
+    has "b: se_theta in the theta row" `"`t'  `s'"'
+    has "c: plse note" "Standard error of theta from the profile likelihood."
+    hasnot "d: no CI note without plci" "CI of theta from the profile likelihood"
+    logtxt stcoxem x1 x2 i.x3, shared(gid) nolog noplse
+    has "e: oim note" "Standard error of theta from the observed information"
+    logtxt stcoxem x1 x2 i.x3, shared(gid) nolog plci level(90)
+    local lo : di %9.0g e(theta_pl_lower)
+    local up : di %9.0g e(theta_pl_upper)
+    has "f: plci lower in the theta row" `"`lo'"'
+    has "g: plci upper in the theta row" `"`lo'   `up'"'
+    has "h: plci note at level(90)" "Note: 90% CI of theta from the profile likelihood."
+    logtxt stcoxem, level(95)
+    hasnot "i: replay at another level: no plci CI" "CI of theta from the profile likelihood"
+    logtxt stcoxem x1 x2 i.x3, shared(gid) nolog vce(none)
+    local h : di %10.0g exp(_b[x1])
+    has "j: vce(none) table shows the hazard ratio" `"`h'"'
+end
+
+* C20 (B5): theta near 0
+capture program drop c20b
+program define c20b
+    clear
+    set seed 4711
+    quietly set obs 300
+    gen long gid = ceil(_n/3)
+    gen double x1 = rnormal()
+    gen double t = (-ln(runiform())/(0.1*exp(0.5*x1)))^(1/1.2)
+    gen double c = 12*runiform()
+    gen double y = ceil(min(t, c)*20)/20
+    gen byte d = t <= c
+    gen long id = _n
+    quietly stset y, failure(d) id(id)
+    quietly stcox x1, shared(gid) breslow
+    local lls = e(ll)
+    local ths = e(theta)
+    quietly stcoxem x1, shared(gid) nolog noplse
+    di as txt "  theta stcoxem " e(theta) "  stcox " `ths' "  ll " e(ll) " ll_c " e(ll_c) "  chi2_c " e(chi2_c)
+    check "a: theta small" e(theta) < 0.2
+    check "b: chi2_c >= 0, p_c <= 0.5" e(chi2_c) >= 0 & e(p_c) <= 0.5
+    check "c: ll >= ll_c (theta free)" e(ll) >= e(ll_c) - 1e-6*abs(e(ll_c))
+    cmps e(ll) `lls' 1e-5 "d: ll vs stcox"
+    * round 2 (1010 survived b): one EM iteration leaves ll below ll_c, so
+    * only the floor at 0 keeps chi2_c >= 0
+    quietly stcoxem x1, shared(gid) nolog noplse maxiter(1)
+    di as txt "  e: maxiter(1): ll " e(ll) "  ll_c " e(ll_c) "  chi2_c " e(chi2_c) "  p_c " e(p_c)
+    check "e: maxiter(1): chi2_c >= 0, p_c <= 0.5" e(chi2_c) >= 0 & e(p_c) <= 0.5
+end
+
+* C20 (B3 B5 B9 B10 B11 B12 B16): the remaining items of revision_backlog.md
+capture program drop c20
+program define c20
+    di as txt "  B5: theta near 0"
+    c20b
+    * B3: oim V and se_theta_oim, weighted == expanded
+    tempname bw Vw bx Vx sw
+    simdata
+    quietly stset y [pweight=w], failure(d) id(id)
+    quietly stcoxem x1 x2 i.x3, shared(gid) nolog $TIGHT nolrtest noplse
+    matrix `bw' = e(b)
+    matrix `Vw' = e(V)
+    scalar `sw' = e(se_theta_oim)
+    gen long rid = _n
+    quietly expand w
+    bysort rid: gen int copy = _n
+    gen long ngid = gid*10 + copy
+    gen long nid = id*10 + copy
+    quietly stset y, failure(d) id(nid)
+    quietly stcoxem x1 x2 i.x3, shared(ngid) nolog $TIGHT nolrtest noplse
+    matrix `bx' = e(b)
+    matrix `Vx' = e(V)
+    cmpm `bw' `bx' 1e-7 "B3: b weighted == expanded"
+    cmpm `Vw' `Vx' 1e-6 "B3: oim V weighted == expanded"
+    cmps `sw' e(se_theta_oim) 1e-6 "B3: se_theta_oim weighted == expanded"
+    * B9: no id() in stset; B11: e(mem_est)
+    simdata
+    quietly stset y, failure(d)
+    quietly stcoxem x1 x2 i.x3, shared(gid) nolog vce(none) nolrtest generate(dh0)
+    quietly summarize dh0
+    cmps e(H0mean) r(mean) 1e-10 "B9: no id(): H0mean = mean of generate()"
+    check "B11: e(mem_est) posted" e(mem_est) > 0 & !missing(e(mem_est))
+    * B10: subjects that span groups, in and out of the sample
+    simdata
+    quietly stsplit sp, at(2)
+    bysort id (_t): gen byte last = _n == _N & _N > 1
+    quietly summarize id if last, meanonly
+    local sid = r(min)
+    quietly replace gid = 99999 if id == `sid' & last
+    quietly stcoxem x1 x2 i.x3, shared(gid) nolog vce(none) nolrtest forceshared
+    check "B10: sh_warn when a subject spans groups" "`e(sh_warn)'" == "sh_warn"
+    quietly replace x1 = . if id == `sid'
+    quietly stcoxem x1 x2 i.x3, shared(gid) nolog vce(none) nolrtest forceshared
+    check "B10: not when the subject is outside the sample" "`e(sh_warn)'" == ""
+    * B12: the help file says Stata 19
+    quietly findfile stcoxem.sthlp
+    local f `"`r(fn)'"'
+    mata: st_numscalar("u_n", any(strpos(cat(st_local("f")), "Stata 19")))
+    check "B12: the help file says Stata 19" scalar(u_n) == 1
+    * B16: time-series operators refused
+    simdata
+    bysort gid (id): gen int seq = _n
+    quietly tsset gid seq
+    rcis "B16: time-series operator" 101 stcoxem x2 L.x1, shared(gid) nolog vce(none) nolrtest
+end
+
 * ======================= run ============================================
-local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11", "$TONLY")
+local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20", "$TONLY")
 foreach k of local tl {
     runtest c`k'
 }
@@ -579,11 +1035,16 @@ if "$FAILED" != "" {
     di as err _n "FAILED: $FAILED"
     local rc 9
 }
-else di as res _n "STCOXEM 1.0.0 CERTIFICATION PASSED"
+else di as res _n "STCOXEM 1.0.1 CERTIFICATION PASSED"
+di as txt _n "<<<SUMMARY stcoxem_cert"
+di "Stata " c(stata_version) " " c(os) " " c(current_date) " " c(current_time)
+di "run: $C_DONE"
+di "failed: " cond("$FAILED" == "", "none", "$FAILED")
+di "SUMMARY>>>"
 log close tlog
 capture noisily ghlog using "`logf'", repo(szabobarnaKI/claude_communication) path(logs/stcoxem/)
 foreach f of global PNGS {
     capture noisily ghlog using "$TDIR/`f'", repo(szabobarnaKI/claude_communication) path(logs/stcoxem/)
 }
-adopath - "$TDIR"
+if !`had' adopath - "$TDIR"
 exit `rc'

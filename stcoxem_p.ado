@@ -1,20 +1,20 @@
 *! version 1.0.1  07dec2026  Barna Szabo-Soderberg (stcoxem rev 57)
-*! stcoxem_p.ado -- predict after stcoxem with weights (rev 51, 2026-11-26)
-*!
-*! Set as e(predict) by stcoxem for pweighted fits only (unweighted fits use
-*! stcox_p directly). stcox's own refit after shared() would re-solve a
-*! weighted penalized fit, which is a different estimator from stcoxem's
-*! "weight k = k copies of the group" (probe 2/3, 2026-11-25). Hence:
-*!  - effects, atfrailty: stcoxem's own frailties, ln u rebuilt at e(b) and
-*!    e(theta) by -stcoxem _lnu-;
-*!  - refit statistics (mgale, csnell, deviance, basechazard, basehc,
-*!    basesurv, scores/esr, schoenfeld, scaledsch, dfbeta, ldisplace, lmax):
-*!    stcox_p itself, run on a plain-Cox view of the results (e(cmd)="cox",
-*!    no e(shared), e(offset) = ln u), so its refit is
-*!    -cox ... [pweight], matfrom(e(b)) iter(0) offset(ln u)-: the Breslow
-*!    baseline and residuals at stcoxem's b, theta and frailties;
-*!  - xb, stdp, hr: stcox_p on the results as posted.
-*! Anything else (invalid combinations) goes to stcox_p for its own error.
+* stcoxem_p.ado -- predict after stcoxem with weights (rev 51, 2026-11-26)
+*
+* Set as e(predict) by stcoxem for pweighted fits only (unweighted fits use
+* stcox_p directly). stcox's own refit after shared() would re-solve a
+* weighted penalized fit, which is a different estimator from stcoxem's
+* "weight k = k copies of the group" (probe 2/3, 2026-11-25). Hence:
+*  - effects, atfrailty: stcoxem's own frailties, ln u rebuilt at e(b) and
+*    e(theta) by -stcoxem _lnu-;
+*  - refit statistics (mgale, csnell, deviance, basechazard, basehc,
+*    basesurv, scores/esr, schoenfeld, scaledsch, dfbeta, ldisplace, lmax):
+*    stcox_p itself, run on a plain-Cox view of the results (e(cmd)="cox",
+*    no e(shared), e(offset) = ln u), so its refit is
+*    -cox ... [pweight], matfrom(e(b)) iter(0) offset(ln u)-: the Breslow
+*    baseline and residuals at stcoxem's b, theta and frailties;
+*  - xb, stdp, hr: stcox_p on the results as posted.
+* Anything else (invalid combinations) goes to stcox_p for its own error.
 
 program stcoxem_p, sort
     version 19.0

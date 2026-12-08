@@ -1,5 +1,8 @@
 # stcoxem
 
+**Version 1.0.1** (revision 60, 7 December 2026)  
+Author: Barna Szabo-Soderberg, Karolinska Institutet
+
 `stcoxem` fits the Cox proportional hazards model with a shared gamma frailty,
 the model of `stcox, shared()`, by the EM algorithm of Klein (1992),
 implemented in Mata for large data. Stata 19 or later.
@@ -51,7 +54,3 @@ See `help stcoxem` and `help stcoxem postestimation`.
 
 Klein, J. P. 1992. Semiparametric estimation of random effects using the Cox
 model based on the EM algorithm. *Biometrics* 48: 795-806.
-
-## Author
-
-Barna Szabo-Soderberg, Karolinska Institutet

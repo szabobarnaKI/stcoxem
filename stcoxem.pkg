@@ -10,6 +10,7 @@ d standard error and confidence interval for the frailty variance. Results
 d are stored as stcox, shared() stores them, so stcox's postestimation
 d commands (predict, estat, stcurve, margins, lrtest, ...) work afterwards.
 d
+d Version: 1.0.1 (revision 60, 7 December 2026)
 d Requires: Stata 19
 d
 d Author: Barna Szabo-Soderberg, Karolinska Institutet

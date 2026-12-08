@@ -1,4 +1,5 @@
 v 3
-d Stata command stcoxem by Barna Szabo-Soderberg, Karolinska Institutet
+d Stata command stcoxem, version 1.0.1 (revision 60, 7 December 2026)
+d Author: Barna Szabo-Soderberg, Karolinska Institutet
 d
 p stcoxem Cox proportional hazards model with shared gamma frailty, fit by the EM algorithm

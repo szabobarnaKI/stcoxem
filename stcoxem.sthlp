@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.0.1  07dec2026}{...}
+{* *! version 1.1.0  19dec2026}{...}
 {vieweralsosee "stcoxem postestimation" "help stcoxem_postestimation"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox" "help stcox"}{...}
@@ -18,8 +18,7 @@
 {title:Title}
 
 {phang}
-{bf:stcoxem} {hline 2} Cox proportional hazards model with shared gamma frailty,
-fit by the EM algorithm
+{bf:stcoxem} {hline 2} Cox proportional hazards model with shared gamma frailty, fit by the EM algorithm
 
 
 {marker syntax}{...}
@@ -37,10 +36,13 @@ groups{p_end}
 {synopt:{opth str:ata(varname)}}stratify on {it:varname}: a separate baseline
 hazard within each stratum{p_end}
 {synopt:{opt forceshared}}allow delayed entry or gaps{p_end}
+{synopt:{opt tvc(tvarlist)}}covariates with time-varying effects{p_end}
+{synopt:{opth texp(exp)}}multiplier for time-varying covariates; default is
+{cmd:texp(_t)}{p_end}
 
 {syntab:SE/Robust}
-{synopt:{opth vce(vcetype)}}{it:vcetype} may be {opt oim} (default), {opt r:obust},
-{opt cl:uster} {it:clustvar}, {opt boot:strap}, or {opt none}{p_end}
+{synopt:{opth vce(vcetype)}}{it:vcetype} may be {opt oim} (default), {opt r:obust}, {opt cl:uster}
+{it:clustvar}, {opt boot:strap}, or {opt none}{p_end}
 {synopt:{opt reps(#)}}number of bootstrap replications; default is
 {cmd:reps(50)}{p_end}
 {synopt:{opt bsseed(#)}}random-number seed for {cmd:vce(bootstrap)}{p_end}
@@ -71,8 +73,7 @@ labeling{p_end}
 {cmd:ltolerance(1e-7)}{p_end}
 {synopt:{opt cox:iter(#)}}Newton steps for the coefficients per EM
 iteration; default is {cmd:coxiter(1)}{p_end}
-{synopt:{opt accel:erate(method)}}EM acceleration: {opt squarem} (default),
-{opt aitken}, or {opt none}{p_end}
+{synopt:{opt accel:erate(method)}}EM acceleration: {opt squarem} (default), {opt aitken}, or {opt none}{p_end}
 {synopt:{opt noai:tken}}synonym for {cmd:accelerate(none)}{p_end}
 {synopt:{opt nolo:g}}suppress the iteration log{p_end}
 {synopt:{opt dots}}display one dot per EM iteration instead of the
@@ -91,8 +92,9 @@ frailty of each record's group{p_end}
 You must {cmd:stset} your data before using {cmd:stcoxem}; see
 {manhelp stset ST}.{p_end}
 {p 4 6 2}
-{it:varlist} may contain factor variables; see {help fvvarlist}. {it:varlist}
-may be omitted, which fits a model with frailty only.{p_end}
+{it:varlist} and {it:tvarlist} may contain factor variables; see
+{help fvvarlist}. {it:varlist} may be omitted, which fits a model with frailty
+only (or with time-varying covariates only).{p_end}
 {p 4 6 2}
 {cmd:pweight}s are specified with {cmd:stset}, not with {cmd:stcoxem}; see
 {help stcoxem##weights:Weights}.{p_end}
@@ -103,8 +105,8 @@ estimation.{p_end}
 {cmd:stcoxem} requires Stata 19 or later.{p_end}
 
 {p 4 4 2}
-Typing {cmd:stcoxem} without arguments redisplays the last estimates;
-{opt level()}, {opt nohr}, {opt noheader}, {opt nocoef}, and the
+Typing {cmd:stcoxem} without arguments redisplays the last
+estimates; {opt level()}, {opt nohr}, {opt noheader}, {opt nocoef}, and the
 {it:display_options} may be specified.{p_end}
 
 
@@ -120,25 +122,29 @@ h(t | x, u) = u h0(t) exp(xb),{space 4}u ~ Gamma(mean 1, variance theta),
 
 {pstd}
 in which all records of a group defined by {opt shared()} share one
-unobserved frailty u, and the baseline hazard h0(t) is left unspecified.
-This is the model fit by {cmd:stcox, shared() frailty(gamma)}. {cmd:stcoxem}
+unobserved frailty u, and the baseline hazard h0(t) is left unspecified. This is the model fit by
+{cmd:stcox, shared() frailty(gamma)}. {cmd:stcoxem}
 fits it by the expectation-maximization (EM) algorithm of
 {help stcoxem##klein1992:Klein (1992)}, implemented in Mata, instead of the
-penalized partial likelihood used by {cmd:stcox}. The estimates of b, theta,
-the frailties, and the baseline hazard agree with those of {cmd:stcox}; the
-EM algorithm is written for large data (hundreds of thousands of groups),
-where each iteration costs one pass over the risk sets.
+penalized partial likelihood used by {cmd:stcox}. The estimates of b, theta, the frailties, and the baseline hazard
+agree with those of {cmd:stcox}; the
+EM algorithm is written for large data (hundreds of thousands of groups), where each iteration costs one pass over the
+risk sets.
 
 {pstd}
 {cmd:stcoxem} also allows what {cmd:stcox} does not allow together with
 {opt shared()}: {opt strata()}, {opt vce(robust)}, {opt vce(cluster)}, and
-{cmd:pweight}s.
+{cmd:pweight}s. With {opt tvc()} and {opt texp()}, covariates may have
+effects that change with analysis time, as in {cmd:stcox}, without splitting
+the data.
 
 {pstd}
 The results are stored in the layout of {cmd:stcox, shared()}, so
-{cmd:predict}, {cmd:estat}, {cmd:stcurve}, {cmd:margins}, {cmd:test},
-{cmd:lrtest}, and the other postestimation commands of {cmd:stcox} work after
-{cmd:stcoxem}; see {help stcoxem postestimation}.
+{cmd:predict}, {cmd:estat}, {cmd:stcurve}, {cmd:margins}, {cmd:test}, {cmd:lrtest}, and the other postestimation
+commands of {cmd:stcox} work after
+{cmd:stcoxem}; see {help stcoxem postestimation}. After {opt tvc()}, the same
+postestimation features as after {cmd:stcox, tvc()} are available, plus
+{cmd:predict, effects}.
 
 
 {marker options}{...}
@@ -166,8 +172,29 @@ strata. ({cmd:stcox} does not allow {opt strata()} with {opt shared()}.)
 entry or gaps, which are otherwise refused (error 498), as by {cmd:stcox}; see
 {help st_forceshared}. The results are then consistent only under the
 assumption that the frailty distribution is independent of the covariates and
-the truncation points. Multiple records per subject without gaps (for example,
-after {cmd:stsplit}) are not delayed entry.
+the truncation points. Multiple records per subject without gaps (for example, after {cmd:stsplit}) are not delayed
+entry.
+
+{phang}
+{opt tvc(tvarlist)} specifies covariates whose effects change with analysis
+time; {it:tvarlist} is a {help varlist}. Each variable z in {it:tvarlist} enters the model as z*f(t), where f(t)
+is given by {opt texp()}: the hazard is u h0(t) exp(xb + z*g*f(t)). The
+coefficients g are reported in a separate equation, {cmd:tvc}, as hazard
+ratios (coefficients with {opt nohr}); the equation of {it:varlist} is
+{cmd:main}. A variable may appear both in {it:varlist} and in {it:tvarlist}. The estimates agree with those of
+{cmd:stcox, shared() tvc() texp()} and
+with those of {cmd:stcoxem} on data split at every failure time with
+{cmd:stsplit} and the products z*f(_t) created by hand. Constant or collinear
+variables in {opt tvc()} are omitted, with a note. All {cmd:vce()}
+types, {opt strata()}, {cmd:pweight}s, {opt plci}, {opt generate()}, and
+{opt ufrailty()} may be combined with {opt tvc()}.
+
+{phang}
+{opth texp(exp)} is used with {opt tvc()} and specifies the function f(t) of
+analysis time {cmd:_t} by which the {opt tvc()} variables are multiplied, for
+example {cmd:texp(ln(_t))} or {cmd:texp(_t>2)}; the default is
+{cmd:texp(_t)}. {it:exp} is evaluated at the failure times; it must not be
+missing there (error 459). {opt texp()} without {opt tvc()} is not allowed.
 
 {dlgtab:SE/Robust}
 
@@ -184,15 +211,15 @@ percent).
 
 {phang2}
 {cmd:vce(robust)} uses the robust (sandwich) estimator of
-{help stcoxem##linwei1989:Lin and Wei (1989)} for the coefficients,
-clustered on the {opt shared()} groups, at the fitted frailties, with the
+{help stcoxem##linwei1989:Lin and Wei (1989)} for the coefficients, clustered on the {opt shared()} groups, at the
+fitted frailties, with the
 small-sample factor G/(G-1). It equals the cluster-robust variance of
 {cmd:stcox, vce(cluster} {it:shared_var}{cmd:)} with ln(u) as an offset.
 
 {phang2}
 {cmd:vce(cluster} {it:clustvar}{cmd:)} is the same with clusters defined by
-{it:clustvar}. Every {opt shared()} group must lie within one cluster.
-{cmd:vce(robust)} is {cmd:vce(cluster} {it:shared_var}{cmd:)}.
+{it:clustvar}. Every {opt shared()} group must lie within one cluster. {cmd:vce(robust)} is {cmd:vce(cluster}
+{it:shared_var}{cmd:)}.
 
 {phang2}
 {cmd:vce(bootstrap)} resamples whole {opt shared()} groups with replacement
@@ -213,8 +240,8 @@ model based (see {opt noplse}); the model-based variance of b is stored in
 {phang}
 {opt reps(#)} specifies the number of bootstrap replications; the default is
 {cmd:reps(50)}, the minimum 2. Replications that do not converge are dropped
-and counted in {cmd:e(boot_reps_maxiter)}. If fewer than two converge,
-{cmd:stcoxem} stops with an error; increase {opt maxiter()} or {opt reps()}.
+and counted in {cmd:e(boot_reps_maxiter)}. If fewer than two converge, {cmd:stcoxem} stops with an error; increase
+{opt maxiter()} or {opt reps()}.
 
 {phang}
 {opt bsseed(#)} sets the Mata random-number seed for {cmd:vce(bootstrap)}, so
@@ -228,8 +255,8 @@ the standard error of theta; the default cold start avoids this.
 
 {phang}
 {opt noplse} specifies that the standard error of theta be the
-observed-information (Louis) value. By default, under {cmd:vce(oim)},
-{cmd:vce(robust)}, and {cmd:vce(cluster)}, the standard error of theta is
+observed-information (Louis) value. By default, under {cmd:vce(oim)}, {cmd:vce(robust)}, and {cmd:vce(cluster)}, the
+standard error of theta is
 obtained from the curvature of the profile log likelihood of theta, which
 requires five additional fits with theta held fixed. The observed-information
 standard error of theta is too small, typically by 10% to 20%, because it
@@ -258,8 +285,8 @@ otherwise requires fitting the Cox model without frailty.
 {opt level(#)}; see {helpb estimation options##level():[R] Estimation options}.
 
 {phang}
-{opt nohr} reports the coefficients b rather than the hazard ratios exp(b).
-This option affects only how results are displayed. Theta is never
+{opt nohr} reports the coefficients b rather than the hazard ratios exp(b). This option affects only how results are
+displayed. Theta is never
 exponentiated.
 
 {phang}
@@ -270,29 +297,15 @@ exponentiated.
 
 {marker display_options}{...}
 {phang}
-{it:display_options}:
-{opt noci},
-{opt nopv:alues},
-{opt noomit:ted},
-{opt vsquish},
-{opt noempty:cells},
-{opt base:levels},
-{opt allbase:levels},
-{opt nofvlab:el},
-{opt fvwrap(#)},
-{opt fvwrapon(style)},
-{opth cformat(%fmt)},
-{opt pformat(%fmt)},
-{opt sformat(%fmt)}, and
-{opt nolstretch};
-see {helpb estimation options##display_options:[R] Estimation options}.
+{it:display_options}: {opt noci}, {opt nopv:alues}, {opt noomit:ted}, {opt vsquish}, {opt noempty:cells}, {opt base:levels}, {opt allbase:levels}, {opt nofvlab:el}, {opt fvwrap(#)}, {opt fvwrapon(style)}, {opth cformat(%fmt)}, {opt pformat(%fmt)}, {opt sformat(%fmt)}, and
+{opt nolstretch}; see {helpb estimation options##display_options:[R] Estimation options}.
 
 {dlgtab:Maximization}
 
 {phang}
 {opt maxiter(#)} sets the maximum number of EM iterations; the default is
-the current value of {cmd:set maxiter} ({cmd:c(maxiter)}, 300 unless reset),
-as for {cmd:stcox}'s {opt iterate()}; see {helpb set maxiter}. If it is
+the current value of {cmd:set maxiter} ({cmd:c(maxiter)}, 300 unless reset), as for {cmd:stcox}'s {opt iterate()}; see
+{helpb set maxiter}. If it is
 reached, {cmd:e(converged)} is 0 and a warning is shown. EM converges
 linearly, so slowly converging data (for example, delayed entry with a small
 theta) may need a larger value.
@@ -313,8 +326,8 @@ iteration; the default is {cmd:coxiter(1)}. The solution does not depend on
 {opt coxiter()}; more steps may reduce the number of EM iterations.
 
 {phang}
-{opt accelerate(method)} specifies the EM acceleration:
-{opt squarem} ({help stcoxem##varadhan2008:Varadhan and Roland 2008}; the
+{opt accelerate(method)} specifies the EM acceleration: {opt squarem}
+({help stcoxem##varadhan2008:Varadhan and Roland 2008}; the
 default), {opt aitken} (Aitken's delta-squared extrapolation), or {opt none}
 (plain EM). Acceleration changes the number of iterations, not the solution.
 
@@ -326,8 +339,8 @@ default), {opt aitken} (Aitken's delta-squared extrapolation), or {opt none}
 theta at each EM iteration.
 
 {phang}
-{opt dots} displays one dot per EM iteration instead of the iteration log.
-{opt dots} may not be combined with {opt nolog}.
+{opt dots} displays one dot per EM iteration instead of the iteration log. {opt dots} may not be combined with
+{opt nolog}.
 
 {dlgtab:Generated variables}
 
@@ -357,8 +370,8 @@ and {cmd:stcoxem} uses them; other weight types are not allowed.
 
 {pstd}
 A weight k is applied to the group: a group whose records have weight k
-contributes as k independent copies of the group, each with its own frailty.
-Thus integer weights give the same estimates as the data expanded k times
+contributes as k independent copies of the group, each with its own frailty. Thus integer weights give the same
+estimates as the data expanded k times
 with a new group identifier for each copy. If the weight varies within a
 group, the group's mean weight is used for the frailty part of the
 likelihood. ({cmd:stcox} does not allow {cmd:pweight}s with
@@ -412,11 +425,16 @@ standard errors, the five profile-likelihood fits for theta, and (with
 {phang2}{cmd:. stcoxem i.drug age, shared(id) vce(none) nolrtest nolog}{p_end}
 
 {pstd}
-Postestimation statistics that refit the model (for example,
-{cmd:predict, mgale} or {cmd:basechazard}) use {cmd:stcox}'s own code, which
+Postestimation statistics that refit the model (for example, {cmd:predict, mgale} or {cmd:basechazard}) use
+{cmd:stcox}'s own code, which
 for unweighted fits re-solves {cmd:stcox}'s penalized likelihood with one
 parameter per group. With very many groups this can be slow; see
 {help stcoxem postestimation}.
+
+{pstd}
+With {opt tvc()}, each EM iteration sums over the risk set at every failure
+time, so its time grows with the number of records times the number of
+distinct failure times, as for a fit on data split at the failure times.
 
 {marker rem_theta}{...}
 {title:Standard error of theta}
@@ -471,8 +489,9 @@ appear with the {cmd:o.} prefix in {cmd:e(b)}, as with {cmd:stcox}.
 {pstd}
 Multiple-record data are handled through {cmd:stset} as usual; delayed entry
 and gaps require {opt forceshared}, as with {cmd:stcox}. Time-varying covariates must be created by splitting
-the records (for example, with {cmd:stsplit}); {cmd:stcoxem} has no
-{opt tvc()} option.
+the records (for example, with {cmd:stsplit}), unless they are interactions
+of a covariate with a function of analysis time, which {opt tvc()} and
+{opt texp()} fit directly.
 
 {pstd}
 Starting values are b=0 and theta=0.5. When the data contain little frailty
@@ -509,6 +528,9 @@ variation, theta approaches 0 and EM converges slowly; check
 {pstd}Estimates only, for large data{p_end}
 {phang2}{cmd:. stcoxem age female, shared(patient) vce(none) nolrtest nolog}{p_end}
 
+{pstd}Effect of female changing with the log of analysis time{p_end}
+{phang2}{cmd:. stcoxem age female, shared(patient) tvc(female) texp(ln(_t))}{p_end}
+
 {pstd}Frailties and baseline cumulative hazard{p_end}
 {phang2}{cmd:. stcoxem age female, shared(patient) ufrailty(u) generate(dH0)}{p_end}
 {phang2}{cmd:. predict nu, effects}{p_end}
@@ -536,8 +558,7 @@ variation, theta approaches 0 and EM converges slowly; check
 {synopt:{cmd:e(g_avg)}}average group size{p_end}
 {synopt:{cmd:e(g_max)}}largest group size{p_end}
 {synopt:{cmd:e(N_strata)}}number of strata ({opt strata()} only){p_end}
-{synopt:{cmd:e(N_clust)}}number of clusters ({cmd:vce(robust)},
-{cmd:vce(cluster)}){p_end}
+{synopt:{cmd:e(N_clust)}}number of clusters ({cmd:vce(robust)}, {cmd:vce(cluster)}){p_end}
 {synopt:{cmd:e(df_m)}}model degrees of freedom{p_end}
 {synopt:{cmd:e(rank)}}rank of {cmd:e(V)}{p_end}
 {synopt:{cmd:e(chi2)}}Wald chi-squared{p_end}
@@ -568,6 +589,8 @@ converge{p_end}
 {synopt:{cmd:e(tolerance)}}parameter tolerance{p_end}
 {synopt:{cmd:e(ltolerance)}}log-likelihood tolerance{p_end}
 {synopt:{cmd:e(mem_est)}}estimated memory use (MB; lower bound){p_end}
+{synopt:{cmd:e(k_eform)}}{cmd:2} with {opt tvc()} (both equations shown as
+hazard ratios){p_end}
 {synopt:{cmd:e(squarem_att)}, {cmd:e(squarem_acc)}}SQUAREM steps attempted
 and accepted{p_end}
 {synopt:{cmd:e(aitken_theta_att)}, {cmd:e(aitken_theta_acc)}}Aitken steps
@@ -595,6 +618,8 @@ b{p_end}
 {synopt:{cmd:e(t0)}}{cmd:_t0}{p_end}
 {synopt:{cmd:e(shared)}}frailty grouping variable{p_end}
 {synopt:{cmd:e(strata)}}stratification variable{p_end}
+{synopt:{cmd:e(tvc)}}variables in {opt tvc()}{p_end}
+{synopt:{cmd:e(texp)}}function in {opt texp()}{p_end}
 {synopt:{cmd:e(method)}}{cmd:breslow}{p_end}
 {synopt:{cmd:e(ties)}}{cmd:breslow}{p_end}
 {synopt:{cmd:e(wtype)}}weight type ({cmd:pweight}){p_end}
@@ -602,15 +627,14 @@ b{p_end}
 {synopt:{cmd:e(clustvar)}}name of cluster variable{p_end}
 {synopt:{cmd:e(vce)}}{it:vcetype} specified in {cmd:vce()}{p_end}
 {synopt:{cmd:e(vcetype)}}title used to label Std. err.{p_end}
-{synopt:{cmd:e(se_theta_source)}}source of {cmd:e(se_theta)}: {cmd:plse},
-{cmd:oim ...}, or {cmd:bootstrap}{p_end}
+{synopt:{cmd:e(se_theta_source)}}source of {cmd:e(se_theta)}: {cmd:plse}, {cmd:oim ...}, or {cmd:bootstrap}{p_end}
 {synopt:{cmd:e(chi2type)}}{cmd:Wald}{p_end}
 {synopt:{cmd:e(accelerate)}}EM acceleration method{p_end}
 {synopt:{cmd:e(boot_start)}}{cmd:cold} or {cmd:warm} ({cmd:vce(bootstrap)}){p_end}
 {synopt:{cmd:e(sh_warn)}}{cmd:sh_warn} if subjects span frailty groups{p_end}
 {synopt:{cmd:e(properties)}}{cmd:b V}{p_end}
-{synopt:{cmd:e(predict)}}program used to implement {cmd:predict}:
-{cmd:stcox_p}, or {cmd:stcoxem_p} with weights{p_end}
+{synopt:{cmd:e(predict)}}program used to implement {cmd:predict}: {cmd:stcox_p}, or {cmd:stcoxem_p} with weights or
+{opt tvc()}{p_end}
 {synopt:{cmd:e(estat_cmd)}}program used to implement {cmd:estat}{p_end}
 {synopt:{cmd:e(datasignature)}}the checksum{p_end}
 {synopt:{cmd:e(datasignaturevars)}}variables used in calculation of
@@ -620,8 +644,7 @@ checksum{p_end}
 {p2col 5 24 28 2: Matrices}{p_end}
 {synopt:{cmd:e(b)}}coefficient vector{p_end}
 {synopt:{cmd:e(V)}}variance-covariance matrix of the estimators{p_end}
-{synopt:{cmd:e(V_modelbased)}}model-based variance ({cmd:vce(robust)},
-{cmd:vce(cluster)}){p_end}
+{synopt:{cmd:e(V_modelbased)}}model-based variance ({cmd:vce(robust)}, {cmd:vce(cluster)}){p_end}
 {synopt:{cmd:e(boot_theta_all)}}theta of each bootstrap replication{p_end}
 {synopt:{cmd:e(boot_beta_all)}}b of each bootstrap replication{p_end}
 {synopt:{cmd:e(boot_iter_all)}}EM iterations of each replication{p_end}
@@ -654,8 +677,8 @@ offset, computed in one pass over the sorted risk sets per stratum; theta
 solves its own score equation, ln(theta) + digamma(1/theta) - 1 +
 mean[E(u_i) - E(ln u_i)] = 0, by a safeguarded Newton step. The algorithm
 is that of {help stcoxem##klein1992:Klein (1992)}; the fixed point is the
-maximum of the marginal likelihood with the Breslow baseline profiled out,
-which is the estimate {cmd:stcox, shared()} reports.
+maximum of the marginal likelihood with the Breslow baseline profiled out, which is the estimate {cmd:stcox, shared()}
+reports.
 
 {pstd}
 Log likelihood: with the Breslow increments dH0_k = d_k/S_k at the distinct
@@ -675,8 +698,8 @@ are weighted.
 
 {pstd}
 Variance: under {cmd:vce(oim)}, the observed information of (b, theta) is
-the complete-data information minus the missing information (Louis 1982),
-evaluated at the EM solution. It treats the Breslow baseline as known, so
+the complete-data information minus the missing information (Louis 1982), evaluated at the EM solution. It treats the
+Breslow baseline as known, so
 it ignores the uncertainty in H0; for b this matters little, for theta it
 makes the standard error too small
 ({help stcoxem##nielsen1992:Nielsen et al. 1992}). The profile-likelihood
@@ -688,9 +711,18 @@ Richardson extrapolation. The robust variance of b is the
 at the fitted frailties, summed within clusters, times G/(G-1).
 
 {pstd}
+Time-varying coefficients: with {opt tvc()}, the linear predictor of
+record j at a failure time t_k is xb + z*g*f(t_k), with f(t_k) taken from a
+record failing at t_k. The partial likelihood, its score and information, the Breslow increments, and each group's H_i
+are summed over the risk set at
+every failure time, which is the computation on data split at the failure
+times without creating the split records. The variances use the same
+definitions with the time-dependent covariate vector (x, z*f(t)).
+
+{pstd}
 Covariates are centred internally; b, theta, the log likelihood, and the
-variances do not change, and the baseline is transformed back to x=0.
-Collinearity is checked on the centred, scaled covariates. Tied times are
+variances do not change, and the baseline is transformed back to x=0 (and
+z=0 for the {opt tvc()} variables). Collinearity is checked on the centred, scaled covariates. Tied times are
 ordered deterministically, so repeated fits give identical results.
 
 
@@ -711,8 +743,7 @@ Association} 84: 1074-1078.
 {marker louis1982}{...}
 {phang}
 Louis, T. A. 1982. Finding the observed information matrix when using the
-EM algorithm. {it:Journal of the Royal Statistical Society, Series B} 44:
-226-233.
+EM algorithm. {it:Journal of the Royal Statistical Society, Series B} 44: 226-233.
 
 {marker nielsen1992}{...}
 {phang}
@@ -723,8 +754,7 @@ models. {it:Scandinavian Journal of Statistics} 19: 25-43.
 {marker varadhan2008}{...}
 {phang}
 Varadhan, R., and C. Roland. 2008. Simple and globally convergent methods
-for accelerating the convergence of any EM algorithm.
-{it:Scandinavian Journal of Statistics} 35: 335-353.
+for accelerating the convergence of any EM algorithm. {it:Scandinavian Journal of Statistics} 35: 335-353.
 
 
 {marker author}{...}

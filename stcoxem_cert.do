@@ -1,4 +1,4 @@
-* stcoxem_cert.do -- certification script for stcoxem 1.0.1 (rev 60, 2026-12-07)
+* stcoxem_cert.do -- certification script for stcoxem 1.1.0
 * 1.0.1: c12-c20, the items of revision_backlog.md (B numbers); SUMMARY block
 * rev 55: Aitken probe removed from c0; c11 asserts that accelerate(aitken),
 *   squarem and none converge to the same theta on simulated and registry data.
@@ -32,14 +32,19 @@
 *   c16 B20 bootstrap                 c17 B21 theta out of range
 *   c18 B22 generate()/ufrailty()     c19 B4 theta row
 *   c20 B3 B5 B9 B10 B11 B12 B16
+*   c21-c24 tvc(): native fits vs stcox, shared() tvc() texp() breslow
+*      (b by name, theta, ll, se_theta, oim SE, xb, effects == ln ufrailty())
+*      c21 default texp   c22 variable in both lists, ln(_t)
+*      c23 factor variable in tvc(), step texp   c24 delayed entry
 
 version 19
 clear all
 discard
 set more off
 
-global TDIR     "C:\Barna\PhD/ado development/stcoxem/most recent"
-global REALDATA "$TDIR/test_set.dta"
+* $TDIR and $REALDATA may be set by the caller (jobs/stcoxem/next.do)
+if "$TDIR" == ""     global TDIR     "C:\Barna\PhD/ado development/stcoxem/most recent"
+if "$REALDATA" == "" global REALDATA "$TDIR/test_set.dta"
 global TIGHT    "tolerance(1e-11) maxiter(5000)"
 global FAILED   ""
 global C_DONE   ""
@@ -170,7 +175,7 @@ program define c1
     local f `"`r(fn)'"'
     mata: l_ = cat(st_local("f")); st_local("v1", l_[1])
     di as txt "  first line: `v1'"
-    check "a: version 1.0.1, rev 60 loaded" strpos(`"`v1'"', "version 1.0.1") > 0 & strpos(`"`v1'"', "(rev 60)") > 0
+    check "a: version 1.1.0 loaded" strpos(`"`v1'"', "version 1.1.0") > 0
     findfile stcoxem_p.ado
     findfile stcoxem.sthlp
     findfile stcoxem_postestimation.sthlp
@@ -851,7 +856,7 @@ program define c17
     check "e: an ordinary step is not missing" scalar(u_a) > 1e-8 & scalar(u_a) < 1e6
     * the EM itself (3 groups of 2, no covariates) started at a missing theta
     mata: u_b = u_t = u_it = u_cv = u_H0 = u_Hi = u_Di = u_ll = u_of = u_n1 = u_n2 = u_n3 = u_n4 = u_n5 = u_n6 = .
-    mata: stcoxem_em_core(J(6,1,0), (1::6), (1\1\0\1\1\0), J(6,1,1), (1\1\2\2\3\3), 3, J(6,1,1), 1, J(6,0,.), 0, 6, 50, 1, 1e-6, 1e-7, 2, 0, 0, 0, J(0,1,.), ., u_b, u_t, u_it, u_cv, u_H0, u_Hi, u_Di, u_ll, u_of, u_n1, u_n2, u_n3, u_n4, u_n5, u_n6)
+    mata: stcoxem_em_core(J(6,1,0), (1::6), (1\1\0\1\1\0), J(6,1,1), (1\1\2\2\3\3), 3, J(6,1,1), 1, J(6,0,.), 0, J(1,0,.), 6, 50, 1, 1e-6, 1e-7, 2, 0, 0, 0, J(0,1,.), ., u_b, u_t, u_it, u_cv, u_H0, u_Hi, u_Di, u_ll, u_of, u_n1, u_n2, u_n3, u_n4, u_n5, u_n6)
     mata: st_numscalar("u_t", u_t); st_numscalar("u_it", u_it); st_numscalar("u_cv", u_cv)
     di as txt "  f: EM from a missing theta: theta " scalar(u_t) "  iterations " scalar(u_it) "  converged " scalar(u_cv)
     check "f: stops at once, not converged" missing(scalar(u_t)) & scalar(u_it) == 1 & scalar(u_cv) == 0
@@ -1024,8 +1029,122 @@ program define c20
     rcis "B16: time-series operator" 101 stcoxem x2 L.x1, shared(gid) nolog vce(none) nolrtest
 end
 
+* ======================= tvc() (1.1.0) ==================================
+* cmpbn Be Bs tol "label": each column of Bs (stcox) is looked up by name in
+* Be (stcoxem); reldif < tol for all, then the same number of columns
+capture program drop cmpbn
+program define cmpbn
+    args Be Bs tol lbl
+    local cs : colfullnames `Bs'
+    local ce : colfullnames `Be'
+    di as txt "  `lbl'"
+    di as txt "    stcox:   `cs'"
+    di as txt "    stcoxem: `ce'"
+    local bad 0
+    local i 0
+    foreach c of local cs {
+        local ++i
+        local j = colnumb(`Be', "`c'")
+        if missing(`j') {
+            di as err "    `c' not in stcoxem's e(b)"
+            local bad 1
+            continue
+        }
+        tempname x y
+        scalar `x' = `Be'[1, `j']
+        scalar `y' = `Bs'[1, `i']
+        di as txt "    " %-22s "`c'" as res %14.0g `x' %14.0g `y' ///
+            as txt "  reldif " %9.2e reldif(`x', `y')
+        if reldif(`x', `y') >= `tol' local bad 1
+    }
+    assert `bad' == 0
+    assert colsof(`Be') == colsof(`Bs')
+end
+
+* tvcfit "label" "main" "tvc" "texp" "opts": stcox, shared(gid) tvc() texp()
+* breslow vs stcoxem with the same specification on the data in memory
+* (texp "" = default)
+capture program drop tvcfit
+program define tvcfit
+    args lbl main tvc texp opts
+    local tx
+    if `"`texp'"' != "" local tx `"texp(`texp')"'
+    di as txt "  `lbl': stcox `main', shared(gid) tvc(`tvc') `tx' breslow `opts'"
+    quietly stcox `main', shared(gid) tvc(`tvc') `tx' breslow `opts'
+    tempname bs Vs be Ve
+    matrix `bs' = e(b)
+    matrix `Vs' = e(V)
+    local th = e(theta)
+    local seth = e(se_theta)
+    local ll = e(ll)
+    local Ns = e(N_sub)
+    local Nf = e(N_fail)
+    local stvc `"`e(tvc)'"'
+    local stexp `"`e(texp)'"'
+    tempvar sxb uf exb eef lnu
+    quietly predict double `sxb', xb
+    stcoxem `main', shared(gid) tvc(`tvc') `tx' nolog $TIGHT ufrailty(`uf') `opts'
+    matrix `be' = e(b)
+    matrix `Ve' = e(V)
+    di as txt `"  (info) e(tvc): stcox `stvc' | stcoxem `e(tvc)'"'
+    di as txt `"  (info) e(texp): stcox `stexp' | stcoxem `e(texp)'"'
+    check "`lbl'a: converged" e(converged) == 1
+    check "`lbl'b: e(predict) stcoxem_p, e(k_eform) 2" "`e(predict)'" == "stcoxem_p" & e(k_eform) == 2
+    cmpbn `be' `bs' 1e-5 "`lbl'c: b vs stcox (by name)"
+    cmps e(theta) `th' 1e-4 "`lbl'd: theta vs stcox"
+    cmps e(ll) `ll' 1e-6 "`lbl'e: ll vs stcox"
+    cmps e(se_theta) `seth' 2e-3 "`lbl'f: se_theta (plse) vs stcox"
+    cmps e(N_sub) `Ns' 1e-12 "`lbl'g: N_sub"
+    cmps e(N_fail) `Nf' 1e-12 "`lbl'h: N_fail"
+    * oim SEs within 10% of stcox's, matched by name
+    local cs : colfullnames `bs'
+    local i 0
+    foreach c of local cs {
+        local ++i
+        local j = colnumb(`be', "`c'")
+        if `Vs'[`i', `i'] > 0 & !missing(`j') {
+            cmps sqrt(`Ve'[`j',`j']) sqrt(`Vs'[`i',`i']) 0.10 "`lbl'i: SE `c' (10%)"
+        }
+    }
+    quietly predict double `exb', xb
+    cmpv `exb' `sxb' 1e-5 "`lbl'j: predict xb vs stcox"
+    quietly predict double `eef', effects
+    quietly gen double `lnu' = ln(`uf')
+    cmpv `eef' `lnu' 1e-6 "`lbl'k: effects == ln ufrailty()"
+end
+
+* C21: tvc() with the default texp(_t)
+capture program drop c21
+program define c21
+    simdata
+    tvcfit "c21" "x1 x2 i.x3" "x2" "" ""
+end
+
+* C22: a variable in both varlist and tvc(), two tvc variables, ln(_t)
+capture program drop c22
+program define c22
+    simdata
+    tvcfit "c22" "x1 x2 i.x3" "x1 x2" "ln(_t)" ""
+end
+
+* C23: factor variable in tvc(), step function of time
+capture program drop c23
+program define c23
+    simdata
+    tvcfit "c23" "x1 x2" "i.x3" "_t>2" ""
+end
+
+* C24: delayed entry with tvc(): 498 without forceshared, as stcox
+capture program drop c24
+program define c24
+    simdata late
+    rcis "c24a: delayed entry, tvc(), no forceshared" 498 ///
+        stcoxem x1 x2, shared(gid) tvc(x2) texp(ln(_t)) nolog
+    tvcfit "c24" "x1 x2 i.x3" "x2" "ln(_t)" "forceshared"
+end
+
 * ======================= run ============================================
-local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20", "$TONLY")
+local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24", "$TONLY")
 foreach k of local tl {
     runtest c`k'
 }
@@ -1035,7 +1154,7 @@ if "$FAILED" != "" {
     di as err _n "FAILED: $FAILED"
     local rc 9
 }
-else di as res _n "STCOXEM 1.0.1 CERTIFICATION PASSED"
+else di as res _n "STCOXEM 1.1.0 CERTIFICATION PASSED"
 di as txt _n "<<<SUMMARY stcoxem_cert"
 di "Stata " c(stata_version) " " c(os) " " c(current_date) " " c(current_time)
 di "run: $C_DONE"

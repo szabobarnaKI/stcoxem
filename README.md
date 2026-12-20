@@ -1,6 +1,6 @@
 # stcoxem
 
-**Version 1.0.1** (revision 60, 7 December 2026)  
+**Version 1.1.0** (19 December 2026)  
 Author: Barna Szabo-Soderberg, Karolinska Institutet
 
 `stcoxem` fits the Cox proportional hazards model with a shared gamma frailty,
@@ -11,11 +11,14 @@ implemented in Mata for large data. Stata 19 or later.
   log likelihood) agree with `stcox, shared()`.
 * Also allows `strata()`, `vce(robust)`, `vce(cluster)`, `vce(bootstrap)`,
   `vce(none)` (fastest, point estimates only), and pweights (set with `stset`).
+* Time-varying coefficients with `tvc()` and `texp()`, as in `stcox`, without
+  splitting the data.
 * Standard error of theta from the profile likelihood (default), and an
   optional profile-likelihood confidence interval (`plci`).
 * Results are stored as `stcox, shared()` stores them, so `predict`, `estat`,
   `stcurve`, `margins`, `test`, `lrtest`, and the other postestimation
-  commands of `stcox` work after `stcoxem`.
+  commands of `stcox` work after `stcoxem` (after `tvc()`, those that `stcox`
+  allows after `tvc()`, plus `predict, effects`).
 
 ## Installation
 
@@ -37,6 +40,7 @@ stset time, failure(infect)
 stcoxem age female, shared(patient)
 predict nu, effects
 estat phtest
+stcoxem age female, shared(patient) tvc(female) texp(ln(_t))
 ```
 
 See `help stcoxem` and `help stcoxem postestimation`.
@@ -46,7 +50,7 @@ See `help stcoxem` and `help stcoxem postestimation`.
 | File | Content |
 |---|---|
 | `stcoxem.ado` | the command (with its Mata code) |
-| `stcoxem_p.ado` | `predict` after fits with pweights |
+| `stcoxem_p.ado` | `predict` after fits with pweights or `tvc()` |
 | `stcoxem.sthlp` | help |
 | `stcoxem_postestimation.sthlp` | help for postestimation |
 

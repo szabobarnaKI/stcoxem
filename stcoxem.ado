@@ -1,12 +1,12 @@
-*! version 1.0.1  07dec2026  Barna Szabo-Soderberg (rev 60)
+*! version 1.1.0  19dec2026  Barna Szabo-Soderberg
 
 * Cox model with shared gamma frailty, fit by the EM algorithm of Klein (1992).
 * https://github.com/szabobarnaKI/stcoxem
 *
 * DATA: must be -stset- (_t0 _t _d _st); counting-process data and left
-* truncation supported; pre-split time-varying covariates yourself.
+* truncation supported; covariate effects varying with time via tvc()/texp().
 *
-* MODEL:  h(t | x, u_i) = u_i * h0_strat(t) * exp(x'beta)
+* MODEL:  h(t | x, u_i) = u_i * h0_strat(t) * exp(x'beta + z'g * f(t))
 *         u_i ~ Gamma(mean 1, variance theta), shared within shared()-group
 *
 * ALGORITHM (Klein 1992): E-step closed-form gamma-Poisson posterior
@@ -23,6 +23,12 @@ program define stcoxem, eclass sortpreserve
     if `"`1'"' == "_lnu" {
         gettoken sub 0 : 0
         LnU `0'
+        exit
+    }
+    * hidden subcommand: one tvc() sweep at given coefficients (check R3)
+    if `"`1'"' == "_tvcsweep" {
+        gettoken sub 0 : 0
+        TvcSweep `0'
         exit
     }
     if replay() {
@@ -57,7 +63,8 @@ program define Estimate, eclass
           MAXiter(integer -1) TOLerance(real 1e-8) LTOLerance(real 1e-7) noLOg DOTS ///
           ACCELerate(string) noAItken LEVEL(cilevel) noHR noHEADer noCOEF ///
           REPS(integer 50) BSSEED(integer -1) BSWarmstart PLci noPLse ///
-          UFrailty(name) noLRtest ESTImate FORCEShared * ]
+          UFrailty(name) noLRtest ESTImate FORCEShared ///
+          TVC(varlist numeric fv) TEXP(string asis) * ]
 
     * rev 49: display options (cformat() etc.) as in stcox
     _get_diopts diopts options, `options'
@@ -78,6 +85,14 @@ program define Estimate, eclass
         di as err "may not specify both nolog and dots"
         exit 198
     }
+
+    * ---- tvc() and texp(), as stcox (default texp(_t)) ----
+    local dotvc = ("`tvc'" != "")
+    if `"`texp'"' != "" & !`dotvc' {
+        di as err "may not specify option texp() without option tvc()"
+        exit 198
+    }
+    if `dotvc' & `"`texp'"' == "" local texp _t
 
     * ---- must already be stset -----------------------------------------
     foreach v in _t0 _t _d _st {
@@ -150,6 +165,10 @@ program define Estimate, eclass
     * rev 43: strok -- markout otherwise treats ANY string variable in its
     * varlist as missing, which zeroed out `touse' for a string strata()/shared().
     markout `touse' `shared' `strata' `clustvar' _t0 _t _d `wt', strok
+    if `dotvc' {
+        quietly fvrevar `tvc', list
+        markout `touse' `r(varlist)'
+    }
     quietly count if `touse'
     if r(N) == 0 {
         di as err "no observations"
@@ -269,6 +288,36 @@ program define Estimate, eclass
             local fitpos       `keep_p'
             local p : word count `xvars_revar'
         }
+    }
+
+    * ---- tvc(): the same expansion and collinearity check for the tvc
+    *      variables, separately from the main ones (z*f(t) is not collinear
+    *      with x; a constant or collinear z is not identified) ----
+    local Kq 0
+    local q 0
+    local tvcfull
+    local tvcpos
+    local tvc_revar
+    local tvcfvar
+    if `dotvc' {
+        * fvrevar here, not in TvcSetup: its tempvars belong to the program
+        * that calls fvrevar and would be dropped when TvcSetup returns
+        quietly fvrevar `tvc' if `touse'
+        TvcSetup `tvc', touse(`touse') revar(`r(varlist)')
+        local Kq        `s_Kq'
+        local tvcfull   `s_full'
+        local tvcpos    `s_pos'
+        local tvc_revar `s_revar'
+        local q : word count `tvc_revar'
+        * f() at each record's _t; it must be defined at every failure time
+        tempvar tvcfvar
+        quietly gen double `tvcfvar' = (`texp') if `touse'
+        quietly count if `touse' & _d == 1 & missing(`tvcfvar')
+        if r(N) > 0 {
+            di as err "texp() evaluates to missing at one or more failure times"
+            exit 459
+        }
+        quietly replace `tvcfvar' = 0 if `touse' & missing(`tvcfvar')
     }
 
     * ---- numeric group ids for shared() and strata() -------------------
@@ -391,7 +440,7 @@ program define Estimate, eclass
         "`xvars_revar'", "`sharedid'", "`stratid'", "`wt'", "`touse'", "`subjid'", ///
         `S', `maxiter', `coxiter', `tolerance', `ltolerance', `dolog', `dodots', `accelmode', ///
         `vcemode', "`genvar'", `reps', `bsseed', `usebswarm', `doplci', `level', ///
-        `doplse', "`ufvar'", "`clid'", `dolrtest')
+        `doplse', "`ufvar'", "`clid'", `dolrtest', "`tvc_revar'", "`tvcfvar'")
 
     * ---- copy r() at once: later commands overwrite it ----
     local rlist theta ll N_orig N_subj N_clust N_clust_vce H0mean iter converged ///
@@ -409,7 +458,7 @@ program define Estimate, eclass
     local haveb 0
     local haveV 0
     local haveVmb 0
-    if `p' > 0 {
+    if `p' + `q' > 0 {
         matrix `bfit' = stcoxem_b
         local haveb 1
     }
@@ -459,6 +508,22 @@ program define Estimate, eclass
     * ---- rev 49: e(b)/e(V) on the full stripe (base and omitted terms as
     *      0 columns, as stcox) ----
     tempname bF VF VmbF
+    * tvc(): one stripe main: + tvc: (as stcox), tvc positions after the K main
+    if `dotvc' {
+        local eqnames
+        foreach w of local fullnames {
+            local eqnames `eqnames' main:`w'
+        }
+        foreach w of local tvcfull {
+            local eqnames `eqnames' tvc:`w'
+        }
+        local fullnames `eqnames'
+        foreach j of local tvcpos {
+            local fitpos `fitpos' `=`K' + `j''
+        }
+        local K = `K' + `Kq'
+        local p = `p' + `q'
+    }
     if `K' > 0 {
         local bnarg = cond(`haveb', "`bfit'", "")
         local Vnarg = cond(`haveV', "`Vfit'", "")
@@ -517,6 +582,12 @@ program define Estimate, eclass
         ereturn scalar N_strata = `S'
     }
     if `shwarn' ereturn local sh_warn sh_warn
+    if `dotvc' {
+        ereturn local tvc  "`tvc'"
+        ereturn local texp `"`texp'"'
+        * both equations as hazard ratios in _coef_table (D-T12)
+        ereturn scalar k_eform = 2
+    }
 
     * -- vce clusters (robust = clusters are the shared() groups)
     if `vcemode' == 2 {
@@ -532,6 +603,15 @@ program define Estimate, eclass
         tempname bW
         matrix `bW' = e(b)
         local wnames : colfullnames `bW'
+        * tvc(): test needs [eq]name, not eq:name
+        if `dotvc' {
+            local wlist
+            foreach w of local wnames {
+                local w = "[" + subinstr("`w'", ":", "]", 1)
+                local wlist `wlist' `w'
+            }
+            local wnames `wlist'
+        }
         capture test `wnames'
         if !_rc {
             ereturn scalar chi2 = r(chi2)
@@ -642,7 +722,18 @@ program define Estimate, eclass
         if `p' > 0 {
             tempname boot_beta_all
             matrix `boot_beta_all' = boot_beta_all
-            matrix colnames `boot_beta_all' = `xvars_expand'
+            if `dotvc' {
+                local bbnames
+                foreach w of local xvars_expand {
+                    local bbnames `bbnames' main:`w'
+                }
+                foreach j of local tvcpos {
+                    local w : word `j' of `tvcfull'
+                    local bbnames `bbnames' tvc:`w'
+                }
+                matrix colnames `boot_beta_all' = `bbnames'
+            }
+            else matrix colnames `boot_beta_all' = `xvars_expand'
             ereturn matrix boot_beta_all = `boot_beta_all'
         }
     }
@@ -654,6 +745,10 @@ program define Estimate, eclass
         unopvarlist `xvars_expand'
         local sigvars `r(varlist)'
     }
+    if `dotvc' {
+        quietly fvrevar `tvc', list
+        local sigvars `sigvars' `r(varlist)'
+    }
     local sigall _t _t0 _d `sigvars' `shared' `strata' `clustvar'
     local sigall : list uniq sigall
     signestimationsample `sigall'
@@ -664,8 +759,8 @@ program define Estimate, eclass
     *    Weighted: stcoxem_p (frailties from stcoxem; refit statistics on a
     *    plain-Cox view with offset ln u -- Path B)
     ereturn local estat_cmd "stcox_estat"
-    if "`wtype'" == "pweight" ereturn local predict "stcoxem_p"
-    else                      ereturn local predict "stcox_p"
+    if "`wtype'" == "pweight" | `dotvc' ereturn local predict "stcoxem_p"
+    else                                 ereturn local predict "stcox_p"
     ereturn local cmd2      "stcox"
     ereturn local cmd       "stcox_fr"
 
@@ -703,8 +798,20 @@ program define LnU
     local K 0
     capture matrix `bb' = e(b)
     if !_rc local K = colsof(`bb')
-    if `K' > 0 quietly _predict double `xb' if `touse', xb
-    else       quietly gen double `xb' = 0 if `touse'
+    * tvc(): xb = main equation, zg = tvc equation, f = texp() at _t
+    local zg
+    local fv
+    if `"`e(tvc)'"' != "" {
+        tempvar zg fv
+        local eqs : coleq `bb'
+        if `: list posof "main" in eqs' quietly _predict double `xb' if `touse', xb equation(main)
+        else quietly gen double `xb' = 0 if `touse'
+        quietly _predict double `zg' if `touse', xb equation(tvc)
+        quietly gen double `fv' = (`e(texp)') if `touse'
+        quietly replace `fv' = 0 if `touse' & missing(`fv')
+    }
+    else if `K' > 0 quietly _predict double `xb' if `touse', xb
+    else            quietly gen double `xb' = 0 if `touse'
     quietly egen long `gid' = group(`e(shared)') if `touse'
     if "`e(strata)'" != "" quietly egen long `sid' = group(`e(strata)') if `touse'
     else                   quietly gen byte `sid' = 1 if `touse'
@@ -713,7 +820,8 @@ program define LnU
     quietly gen double `varlist' = .
     local lnu_conv 0
     local lnu_iter 0
-    mata: stcoxem_lnu("`xb'", "`gid'", "`sid'", "`wt'", "`touse'", "`varlist'")
+    mata: stcoxem_lnu("`xb'", "`gid'", "`sid'", "`wt'", "`touse'", "`varlist'", ///
+        "`zg'", "`fv'")
     if !`lnu_conv' {
         di as txt "(note: frailties at the estimates did not converge in" ///
             " `lnu_iter' iterations; predictions approximate)"
@@ -751,6 +859,140 @@ program define OmitName
         local out `out'`c'
     }
     c_local oname `out'
+end
+
+
+* ---------------------------------------------------------------------
+* tvc(): factor-variable expansion and collinearity check of the tvc
+* variables (same rules as the main varlist in Estimate). Returns in the
+* caller's locals: s_Kq (terms on the tvc stripe), s_full (stripe names,
+* omitted terms marked o.), s_pos (positions of the estimated terms),
+* s_revar (their variables). revar(): fvrevar of the same varlist, run by
+* the caller so that its temporary variables outlive TvcSetup.
+* ---------------------------------------------------------------------
+program define TvcSetup
+    syntax varlist(numeric fv), touse(varname) revar(string)
+    quietly fvexpand `varlist' if `touse'
+    local full `r(varlist)'
+    local full_revar `revar'
+    local nfull       : word count `full'
+    local nfull_revar : word count `full_revar'
+    if `nfull' != `nfull_revar' {
+        di as err "could not reliably match factor-variable names in tvc() to" ///
+            " estimated columns; please pre-generate the dummy variables" ///
+            " yourself and pass them as a plain numeric varlist instead."
+        exit 198
+    }
+    tempname bomit omit
+    matrix `bomit' = J(1, `nfull', 0)
+    matrix colnames `bomit' = `full'
+    _ms_omit_info `bomit'
+    matrix `omit' = r(omit)
+    local plainvar
+    local expand
+    local revar
+    local pos
+    forvalues i = 1/`nfull' {
+        local v  : word `i' of `full'
+        local rv : word `i' of `full_revar'
+        if `omit'[1,`i'] == 0 {
+            local plainvar `plainvar' `=(strpos("`v'", ".") == 0)'
+            local expand `expand' `v'
+            local revar  `revar'  `rv'
+            local pos    `pos' `i'
+        }
+    }
+    local q : word count `revar'
+    if `q' > 0 {
+        local collinpos
+        mata: stcoxem_collin("`revar'", "`touse'", "`plainvar'")
+        if "`collinpos'" != "" {
+            local keep_r
+            local keep_p
+            forvalues j = 1/`q' {
+                local nm : word `j' of `expand'
+                local rv : word `j' of `revar'
+                local fp : word `j' of `pos'
+                local isin : list j in collinpos
+                if `isin' {
+                    local shown = ustrregexra("`nm'", "(?<=[0-9])bn?(?=\.)", "")
+                    di as txt "note: `shown' omitted from the tvc equation because of collinearity."
+                    local oname
+                    OmitName `nm'
+                    local newfull
+                    forvalues k = 1/`nfull' {
+                        local w : word `k' of `full'
+                        if `k' == `fp' local w `oname'
+                        local newfull `newfull' `w'
+                    }
+                    local full `newfull'
+                }
+                else {
+                    local keep_r `keep_r' `rv'
+                    local keep_p `keep_p' `fp'
+                }
+            }
+            local revar `keep_r'
+            local pos   `keep_p'
+        }
+    }
+    if "`revar'" == "" {
+        di as err "tvc(): no estimable tvc variables"
+        exit 198
+    }
+    c_local s_Kq    `nfull'
+    c_local s_full  `full'
+    c_local s_pos   `pos'
+    c_local s_revar `revar'
+end
+
+
+* ---------------------------------------------------------------------
+* Hidden subcommand (check R3 of the tvc() design): one tvc() risk-set
+* sweep on the stset data at the coefficients in b() (main then tvc
+* columns) and the offset in offset(); wt() weights the records. Returns
+* r(ll), r(score), r(info) and new variables <generate>A (sum of
+* exp(z'g f) dL0), <generate>H0 (sum of dL0), <generate>B#, <generate>C#,
+* <generate>S# (# = 1..p+q) for each record.
+* ---------------------------------------------------------------------
+program define TvcSweep, rclass
+    version 19.0
+    syntax [varlist(numeric default=none)] [if] [in], TVC(varlist numeric) ///
+        B(name) WT(varname numeric) OFFset(varname numeric) GENerate(name) ///
+        [ TEXP(string asis) STRata(varname numeric) ]
+    marksample touse
+    quietly replace `touse' = 0 if _st != 1
+    markout `touse' `tvc' `wt' `offset' `strata' _t0 _t _d
+    if `"`texp'"' == "" local texp _t
+    tempvar fv sid
+    quietly gen double `fv' = (`texp') if `touse'
+    quietly count if `touse' & _d == 1 & missing(`fv')
+    if r(N) > 0 {
+        di as err "texp() evaluates to missing at one or more failure times"
+        exit 459
+    }
+    quietly replace `fv' = 0 if `touse' & missing(`fv')
+    if "`strata'" != "" quietly egen long `sid' = group(`strata') if `touse'
+    else                quietly gen byte `sid' = 1 if `touse'
+    local k = `: word count `varlist'' + `: word count `tvc''
+    local outv `generate'A `generate'H0
+    foreach s in B C S {
+        forvalues j = 1/`k' {
+            local outv `outv' `generate'`s'`j'
+        }
+    }
+    foreach v of local outv {
+        confirm new variable `v'
+    }
+    foreach v of local outv {
+        quietly gen double `v' = .
+    }
+    tempname ll sc inf
+    mata: stcoxem_tvcsweep("`varlist'", "`tvc'", "`fv'", "`sid'", "`wt'", ///
+        "`offset'", "`touse'", "`b'", "`ll'", "`sc'", "`inf'", "`outv'")
+    return scalar ll = `ll'
+    return matrix score = `sc'
+    return matrix info = `inf'
 end
 
 
@@ -826,11 +1068,26 @@ program define Display
         di as txt %12s "_t" " {c |} " %10s "`lbl'" "   (no standard errors: vce(none))"
         di as txt "{hline `w1'}{c +}{hline `wrest'}"
         local bnames : colfullnames `b'
+        * tvc(): equations main and tvc, each under its own heading
+        local haseq = (`"`e(texp)'"' != "")
+        if `haseq' {
+            local bnames : colnames `b'
+            local beqs   : coleq `b'
+        }
+        local lasteq
         tempname omit
         _ms_omit_info `b'
         matrix `omit' = r(omit)
         forvalues i = 1/`K' {
             local nm : word `i' of `bnames'
+            if `haseq' {
+                local eq : word `i' of `beqs'
+                if "`eq'" != "`lasteq'" {
+                    if "`lasteq'" != "" di as txt "{hline `w1'}{c +}{hline `wrest'}"
+                    di as res %-12s abbrev("`eq'", 12) as txt " {c |}"
+                    local lasteq `eq'
+                }
+            }
             * rev 56: not estimated = flagged by _ms_omit_info (B17)
             local isomit = ustrregexm("`nm'", "(^|#)([0-9]+b?|c)?o[A-Za-z0-9]*\.") & `omit'[1,`i']
             local isbase = !`isomit' & `omit'[1,`i']
@@ -878,6 +1135,9 @@ program define Footer
             as res %5.3f e(p_c)
     }
     di
+    if `"`e(texp)'"' != "" {
+        di as txt `"Note: Variables in tvc equation interacted with `e(texp)'."'
+    }
     local type = cond("`hr'" == "", "hazard ratios", "coefficients")
     * rev 52: no coefficient notes for a model without covariates
     tempname bchk
@@ -1492,6 +1752,298 @@ void stcoxem_stratum_pass(
 
 
 // ---------------------------------------------------------------------
+// tvc(): risk-set sweep of ONE stratum. Model at a failure time tau:
+//   eta_j(tau) = xm_j'bm + z_j'g f(tau) + off_j,  xt_j(tau) = (xm_j, z_j f(tau))
+// Risk set (t0 < tau <= t) kept as an index set (O(1) add and remove);
+// S0, S1, S2 are summed afresh over it at each failure time (Breslow ties).
+// fv holds f(t_j) per record; f(tau) is read from a record failing at tau.
+// Outputs (k = pm + q coefficients):
+//   score (k x 1), info (k x k), pl_ll  partial likelihood pieces
+//   rowA     n x 1: sum over failure times in the record's own (t0, t] of
+//            exp(z_j'g f) dL0        (so Hrow_j = exp(xm_j'bm) rowA_j)
+//   rowAref  n x 1: the same sum with zref in place of z_j (baseline at
+//            z = zref on the scale of Z; zref = 0 -> pure sum of dL0)
+//   rowB, rowC, rowSbar1 (only if needsens != 0, else n x 0):
+//            sum exp(z_j'g f) dL0 xt_j(tau), sum exp(z_j'g f) dL0 xbar(tau),
+//            xbar at the record's own failure time (0 for non-failures)
+// ---------------------------------------------------------------------
+void stcoxem_stratum_pass_tvc(
+        real matrix Xm, real matrix Z, real vector fv,
+        real vector t0, real vector t, real vector d, real vector wt,
+        real vector bm, real vector g, real vector off,
+        real scalar needsens, real rowvector zref,
+        score, info, real scalar pl_ll, rowA, rowAref, rowB, rowC, rowSbar1)
+{
+    real scalar n, pm, q, k, i, kk, j, m, ep, tau, f, devents, cnt, S0, dL0
+    real scalar last, slot, cref
+    real vector order_entry, order_exit, pos, lst, idx, fidx, eta, w, e
+    real vector xbar, xevents, etaf
+    real matrix XT, XF, S2
+
+    n  = rows(t)
+    pm = cols(Xm)
+    q  = cols(Z)
+    k  = pm + q
+    order_entry = order((t0, (1::n)), (1,2))
+    order_exit  = order((t,  (1::n)), (1,2))
+    pos = J(n,1,0)
+    lst = J(n,1,0)
+    cnt = 0
+
+    score   = J(k,1,0)
+    info    = J(k,k,0)
+    pl_ll   = 0
+    rowA    = J(n,1,0)
+    rowAref = J(n,1,0)
+    if (needsens) {
+        rowB     = J(n,k,0)
+        rowC     = J(n,k,0)
+        rowSbar1 = J(n,k,0)
+    }
+    else {
+        rowB     = J(n,0,0)
+        rowC     = J(n,0,0)
+        rowSbar1 = J(n,0,0)
+    }
+
+    ep = 1
+    i  = 1
+    while (i <= n) {
+        tau = t[order_exit[i]]
+
+        // ---- add records with t0 < tau ----
+        while (ep <= n) {
+            j = order_entry[ep]
+            if (t0[j] < tau) {
+                cnt++
+                lst[cnt] = j
+                pos[j]   = cnt
+                ep++
+            }
+            else break
+        }
+
+        // ---- block of records exiting at tau, and its failures ----
+        kk = i
+        while (kk <= n) {
+            if (t[order_exit[kk]] == tau) kk++
+            else break
+        }
+        fidx = J(0,1,.)
+        for (m=i; m<kk; m++) {
+            j = order_exit[m]
+            if (d[j] == 1) fidx = fidx \ j
+        }
+
+        // ---- failure time: sums over the risk set ----
+        if (rows(fidx) > 0) {
+            f    = fv[fidx[1]]
+            idx  = lst[|1 \ cnt|]
+            XT   = (Xm[idx,.], f*Z[idx,.])
+            eta  = (pm>0 ? Xm[idx,.]*bm : J(cnt,1,0)) + f*(Z[idx,.]*g) + off[idx]
+            w    = wt[idx] :* exp(eta)
+            S0   = sum(w)
+            xbar = cross(XT, w) / S0
+            S2   = cross(XT, w, XT)
+            XF   = (Xm[fidx,.], f*Z[fidx,.])
+            etaf = (pm>0 ? Xm[fidx,.]*bm : J(rows(fidx),1,0)) + f*(Z[fidx,.]*g) + off[fidx]
+            devents = sum(wt[fidx])
+            xevents = cross(XF, wt[fidx])
+            score = score + xevents - devents*xbar
+            info  = info  + devents*(S2/S0 - xbar*xbar')
+            pl_ll = pl_ll + sum(wt[fidx] :* etaf) - devents*ln(S0)
+            dL0   = devents / S0
+            e     = exp(f*(Z[idx,.]*g)) * dL0
+            rowA[idx] = rowA[idx] + e
+            cref  = exp(f*(zref*g)) * dL0
+            rowAref[idx] = rowAref[idx] :+ cref
+            if (needsens) {
+                rowB[idx,.] = rowB[idx,.] + e :* XT
+                rowC[idx,.] = rowC[idx,.] + e * xbar'
+                rowSbar1[fidx,.] = J(rows(fidx),1,xbar')
+            }
+        }
+
+        // ---- remove the block (swap with the last element) ----
+        for (m=i; m<kk; m++) {
+            j    = order_exit[m]
+            slot = pos[j]
+            last = lst[cnt]
+            lst[slot] = last
+            pos[last] = slot
+            lst[cnt]  = 0
+            pos[j]    = 0
+            cnt--
+        }
+        i = kk
+    }
+}
+
+
+// ---------------------------------------------------------------------
+// tvc(): sweep over all strata. X layout under tvc: (Xm, Z, f) -- pm main
+// columns, q = cols(zbar) tvc columns (centred at zbar), then f(t_j);
+// p = pm + q coefficients, beta = (bm \ g). Aref_all is the baseline at the
+// original z = 0 (zref = -zbar), still at the centred Xm = 0.
+// ---------------------------------------------------------------------
+void stcoxem_tvc_pass_all(real matrix X, real scalar p, real rowvector zbar,
+        real vector t0, real vector t, real vector d, real vector wt,
+        real vector beta, real vector offset, transmorphic strat_rows,
+        real scalar S, real scalar needsens,
+        score, info, pl_total, A_all, Aref_all, B_all, C_all, Sb_all)
+{
+    real scalar q, pm, N, s, pl_s
+    real vector ridx, bm, g, fv, sc_s, A_s, Ar_s
+    real matrix Xm, Z, in_s, B_s, C_s, Sb_s
+
+    q  = cols(zbar)
+    pm = p - q
+    N  = rows(t)
+    Xm = (pm>0 ? X[|1,1 \ N,pm|] : J(N,0,.))
+    Z  = X[|1,pm+1 \ N,p|]
+    fv = X[.,p+1]
+    bm = (pm>0 ? beta[|1 \ pm|] : J(0,1,.))
+    g  = beta[|pm+1 \ p|]
+
+    score    = J(p,1,0)
+    info     = J(p,p,0)
+    pl_total = 0
+    A_all    = J(N,1,0)
+    Aref_all = J(N,1,0)
+    B_all    = J(N,(needsens ? p : 0),0)
+    C_all    = J(N,(needsens ? p : 0),0)
+    Sb_all   = J(N,(needsens ? p : 0),0)
+    for (s=1; s<=S; s++) {
+        ridx = asarray(strat_rows, s)
+        if (rows(ridx)==0) continue
+        stcoxem_stratum_pass_tvc(Xm[ridx,.], Z[ridx,.], fv[ridx], t0[ridx],
+            t[ridx], d[ridx], wt[ridx], bm, g, offset[ridx], needsens, -zbar,
+            sc_s, in_s, pl_s, A_s, Ar_s, B_s, C_s, Sb_s)
+        score    = score + sc_s
+        info     = info + in_s
+        pl_total = pl_total + pl_s
+        A_all[ridx]    = A_s
+        Aref_all[ridx] = Ar_s
+        if (needsens) {
+            B_all[ridx,.]  = B_s
+            C_all[ridx,.]  = C_s
+            Sb_all[ridx,.] = Sb_s
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------
+// One sweep over all strata at (beta, offset), used by stcoxem_em_core.
+// q = cols(zbar) = 0: exactly the 1.0.1 computation (eta = X*beta + offset,
+// stcoxem_stratum_pass per stratum; H0out = baseline increments at the
+// centred x = 0, Hrow = H0out * exp(X*beta)). q > 0: the tvc sweep; H0out =
+// baseline at centred xm = 0 and original z = 0, Hrow = exp(xm'bm) * A.
+// Hrow is computed only if wantH != 0.
+// ---------------------------------------------------------------------
+void stcoxem_allpass(real matrix X, real scalar p, real rowvector zbar,
+        real vector t0, real vector t, real vector d, real vector wt,
+        real vector beta, real vector offset, transmorphic strat_rows,
+        real scalar S, real scalar wantH,
+        scoretot, infotot, pl_total, H0out, Hrow)
+{
+    real scalar N, s, pl_s, pm
+    real vector etafull, ridx, score_s, H0_s, A_t
+    real matrix Xs, info_s, rD_s, rS_s, B_t, C_t, Sb_t
+
+    N = rows(t)
+    if (cols(zbar) > 0) {
+        stcoxem_tvc_pass_all(X, p, zbar, t0, t, d, wt, beta, offset,
+            strat_rows, S, 0, scoretot, infotot, pl_total, A_t, H0out, B_t, C_t, Sb_t)
+        if (wantH) {
+            pm = p - cols(zbar)
+            if (pm>0) Hrow = A_t :* exp(X[|1,1 \ N,pm|]*beta[|1 \ pm|])
+            else      Hrow = A_t
+        }
+        return
+    }
+
+    if (p>0) etafull = X*beta :+ offset
+    else     etafull = offset
+    scoretot = J(p,1,0)
+    infotot  = J(p,p,0)
+    pl_total = 0
+    H0out    = J(N,1,0)
+    for (s=1; s<=S; s++) {
+        ridx = asarray(strat_rows, s)
+        if (rows(ridx)==0) continue
+        Xs = (p>0 ? X[ridx,.] : J(rows(ridx),0,.))
+        stcoxem_stratum_pass(Xs, t0[ridx], t[ridx], d[ridx], wt[ridx], etafull[ridx], 0,
+            score_s, info_s, pl_s, H0_s, rD_s, rS_s)
+        if (p>0) {
+            scoretot = scoretot + score_s
+            infotot  = infotot  + info_s
+        }
+        H0out[ridx] = H0_s
+        pl_total = pl_total + pl_s
+    }
+    if (wantH) {
+        if (p>0) Hrow = H0out :* exp(X*beta)
+        else     Hrow = H0out
+    }
+}
+
+
+// ---------------------------------------------------------------------
+// Hidden subcommand _tvcsweep (independent-reference check R3): one tvc
+// sweep on raw (uncentred) data at given (b, g) and offset; zref = 0, so
+// Aref is the pure sum of Breslow increments.
+// ---------------------------------------------------------------------
+void stcoxem_tvcsweep(string scalar xvars, string scalar tvcvars,
+        string scalar fvar, string scalar stratvar, string scalar wtvar,
+        string scalar offvar, string scalar touse, string scalar bname,
+        string scalar llname, string scalar scname, string scalar inname,
+        string scalar outvars)
+{
+    real matrix X, Z, B_all, C_all, Sb_all
+    real vector t0, t, d, wt, off, strat, beta, A_all, H0_all, sc
+    real matrix inf
+    real scalar S, s, p, q, pl
+    string rowvector ov
+    transmorphic strat_rows
+
+    t0    = st_data(., "_t0", touse)
+    t     = st_data(., "_t",  touse)
+    d     = st_data(., "_d",  touse)
+    wt    = st_data(., wtvar, touse)
+    off   = st_data(., offvar, touse)
+    strat = st_data(., stratvar, touse)
+    Z     = st_data(., tokens(tvcvars), touse)
+    if (strtrim(xvars) != "") X = st_data(., tokens(xvars), touse)
+    else                      X = J(rows(t),0,.)
+    q = cols(Z)
+    p = cols(X) + q
+    beta = st_matrix(bname)'
+    if (rows(beta) != p) {
+        errprintf("b() must have %g columns\n", p)
+        exit(503)
+    }
+    S = max(strat)
+    strat_rows = asarray_create("real", 1)
+    for (s=1; s<=S; s++) {
+        asarray(strat_rows, s, selectindex(strat:==s))
+    }
+    stcoxem_tvc_pass_all((X, Z, st_data(., fvar, touse)), p, J(1,q,0),
+        t0, t, d, wt, beta, off, strat_rows, S, 1,
+        sc, inf, pl, A_all, H0_all, B_all, C_all, Sb_all)
+    st_numscalar(llname, pl)
+    st_matrix(scname, sc')
+    st_matrix(inname, inf)
+    ov = tokens(outvars)
+    st_store(., ov[1], touse, A_all)
+    st_store(., ov[2], touse, H0_all)
+    st_store(., ov[|3 \ 2+p|], touse, B_all)
+    st_store(., ov[|3+p \ 2+2*p|], touse, C_all)
+    st_store(., ov[|3+2*p \ 2+3*p|], touse, Sb_all)
+}
+
+
+// ---------------------------------------------------------------------
 // Core Klein-EM fit (rev 17): shared by the main fit, every bootstrap
 // replicate and every profile-likelihood refit. Typed arguments are
 // read-only inputs; untyped (aliased) arguments are outputs. Pass
@@ -1501,7 +2053,7 @@ void stcoxem_stratum_pass(
 void stcoxem_em_core(
         real vector t0, real vector t, real vector d, real vector wt,
         real vector gidx, real scalar G, real vector strat, real scalar S,
-        real matrix X, real scalar p, real scalar N,
+        real matrix X, real scalar p, real rowvector zbar, real scalar N,
         real scalar maxiter, real scalar coxiter, real scalar tol,
         real scalar ltol, real scalar accelmode, real scalar fixtheta,
         real scalar dolog, real scalar dodots,
@@ -1564,31 +2116,12 @@ void stcoxem_em_core(
         real scalar unident
         unident = 0
         for (it2=1; it2<=coxiter; it2++) {
-            real vector etafull
-            if (p>0) etafull = X*beta :+ offset
-            else     etafull = offset;
-
-            scoretot = J(p,1,0)
-            infotot  = J(p,p,0)
-            for (s=1; s<=S; s++) {
-                real vector ridx
-                ridx = asarray(strat_rows, s)
-                if (rows(ridx)==0) continue;
-                Xs  = (p>0 ? X[ridx,.] : J(rows(ridx),0,.))
-                t0s = t0[ridx]; ts = t[ridx]; ds = d[ridx]; wts = wt[ridx]
-                etas = etafull[ridx]
-
-                real vector score_s, rowH0diff_s2
-                real matrix info_s, rowDbar1_s2, rowSbar1_s2
-                real scalar pl_ll_s
-                stcoxem_stratum_pass(Xs, t0s, ts, ds, wts, etas, 0,
-                    score_s, info_s, pl_ll_s, rowH0diff_s2, rowDbar1_s2, rowSbar1_s2)
-
-                if (p>0) {
-                    scoretot = scoretot + score_s
-                    infotot  = infotot  + info_s
-                };
-            }
+            // (1.1.0: the sweep over the strata moved to stcoxem_allpass,
+            //  which also runs the tvc() sweep when cols(zbar) > 0)
+            real vector H0tmp, Hrtmp
+            real scalar pltmp
+            stcoxem_allpass(X, p, zbar, t0, t, d, wt, beta, offset, strat_rows, S, 0,
+                scoretot, infotot, pltmp, H0tmp, Hrtmp)
             // rev 47a: invsym() zeroes a row/column it cannot pivot on
             // (unidentified coefficient); flag it instead of silently
             // freezing that coefficient (kept flat: deep nesting breaks
@@ -1609,40 +2142,11 @@ void stcoxem_em_core(
 
         // ---- M-step, part 2: one more pass at the final beta for a
         //      baseline hazard (and pl_ll, info) consistent with it ----
-        real vector etafinal2
         real scalar pl_total
-        if (p>0) etafinal2 = X*beta :+ offset
-        else     etafinal2 = offset;
-        H0diff_all = J(N,1,0)
-        scoretot = J(p,1,0)
-        infotot  = J(p,p,0)
-        pl_total = 0
-        for (s=1; s<=S; s++) {
-            real vector ridx4
-            ridx4 = asarray(strat_rows, s)
-            if (rows(ridx4)==0) continue;
-            Xs  = (p>0 ? X[ridx4,.] : J(rows(ridx4),0,.))
-            t0s = t0[ridx4]; ts = t[ridx4]; ds = d[ridx4]; wts = wt[ridx4]
-            etas = etafinal2[ridx4]
-
-            real vector score_s3, rowH0diff_s3
-            real matrix info_s3, rowDbar1_s3, rowSbar1_s3
-            real scalar pl_ll_s3
-            stcoxem_stratum_pass(Xs, t0s, ts, ds, wts, etas, 0,
-                score_s3, info_s3, pl_ll_s3, rowH0diff_s3, rowDbar1_s3, rowSbar1_s3)
-
-            if (p>0) {
-                scoretot = scoretot + score_s3
-                infotot  = infotot  + info_s3
-            };
-            H0diff_all[ridx4] = rowH0diff_s3
-            pl_total = pl_total + pl_ll_s3
-        }
-
         // ---- Hi, Di: cluster-level (weighted) cumulative hazard / events ----
         real vector Hrow
-        if (p>0) Hrow = H0diff_all :* exp(X*beta)
-        else     Hrow = H0diff_all;
+        stcoxem_allpass(X, p, zbar, t0, t, d, wt, beta, offset, strat_rows, S, 1,
+            scoretot, infotot, pl_total, H0diff_all, Hrow)
         Hi = J(G,1,0)
         Di = J(G,1,0)
         for (r=1; r<=N; r++) {
@@ -1682,32 +2186,13 @@ void stcoxem_em_core(
         // ---- resync after an accelerated jump (rev 21): Hi, Di, H0diff_all
         //      and offset were computed from the PRE-jump beta/theta ----
         if (jumped) {
-            real vector etajump, Hrowj
+            real vector Hrowj, sc_j
+            real matrix in_j
             real scalar pl_totalj
-            if (p>0) etajump = X*beta :+ offset
-            else     etajump = offset
-            H0diff_all = J(N,1,0)
-            pl_totalj = 0
-            for (s=1; s<=S; s++) {
-                real vector ridxj
-                ridxj = asarray(strat_rows, s)
-                if (rows(ridxj)==0) continue
-                Xs  = (p>0 ? X[ridxj,.] : J(rows(ridxj),0,.))
-                t0s = t0[ridxj]; ts = t[ridxj]; ds = d[ridxj]; wts = wt[ridxj]
-                etas = etajump[ridxj]
-
-                real vector score_sj, rowH0diff_sj
-                real matrix info_sj, rowDbar1_sj, rowSbar1_sj
-                real scalar pl_ll_sj
-                stcoxem_stratum_pass(Xs, t0s, ts, ds, wts, etas, 0,
-                    score_sj, info_sj, pl_ll_sj, rowH0diff_sj, rowDbar1_sj, rowSbar1_sj)
-                H0diff_all[ridxj] = rowH0diff_sj
-                pl_totalj = pl_totalj + pl_ll_sj
-            }
+            stcoxem_allpass(X, p, zbar, t0, t, d, wt, beta, offset, strat_rows, S, 1,
+                sc_j, in_j, pl_totalj, H0diff_all, Hrowj)
             pl_total = pl_totalj
 
-            if (p>0) Hrowj = H0diff_all :* exp(X*beta)
-            else     Hrowj = H0diff_all
             Hi = J(G,1,0)
             Di = J(G,1,0)
             for (r=1; r<=N; r++) {
@@ -1777,12 +2262,20 @@ void stcoxem_em_core(
 real scalar stcoxem_cox_pass(
         real vector t0, real vector t, real vector d, real vector wt,
         transmorphic strat_rows, real scalar S, real matrix X, real scalar p,
-        real vector beta, score, info)
+        real rowvector zbar, real vector beta, score, info)
 {
     real scalar s, llv, pl_s
     real vector ridx, eta, score_s, rowH0_s
     real matrix info_s, rD_s, rS_s
+    real vector A_t, Ar_t
+    real matrix B_t, C_t, Sb_t
 
+    // 1.1.0: tvc() -- the same model with the tvc sweep (no offset)
+    if (cols(zbar) > 0) {
+        stcoxem_tvc_pass_all(X, p, zbar, t0, t, d, wt, beta, J(rows(t),1,0),
+            strat_rows, S, 0, score, info, llv, A_t, Ar_t, B_t, C_t, Sb_t)
+        return(llv)
+    }
     if (p>0) eta = X*beta
     else     eta = J(rows(t),1,0);
     llv   = 0
@@ -1806,6 +2299,7 @@ real scalar stcoxem_cox_pass(
 real scalar stcoxem_cox_ll(
         real vector t0, real vector t, real vector d, real vector wt,
         real vector strat, real scalar S, real matrix X, real scalar p,
+        real rowvector zbar,
         real scalar tol, real scalar ltol, real scalar maxit, conv_out)
 {
     real scalar s, it, h, llv, llnew, parchange, llchange
@@ -1818,7 +2312,7 @@ real scalar stcoxem_cox_ll(
         asarray(strat_rows, s, selectindex(strat:==s))
     }
     beta = J(p,1,0)
-    llv  = stcoxem_cox_pass(t0, t, d, wt, strat_rows, S, X, p, beta, score, info)
+    llv  = stcoxem_cox_pass(t0, t, d, wt, strat_rows, S, X, p, zbar, beta, score, info)
     conv_out = 1
     if (p==0) return(llv);
 
@@ -1829,7 +2323,7 @@ real scalar stcoxem_cox_ll(
         // step halving until the log likelihood does not decrease
         for (h=0; h<=30; h++) {
             bnew  = beta + step/(2^h)
-            llnew = stcoxem_cox_pass(t0, t, d, wt, strat_rows, S, X, p, bnew, scnew, infnew)
+            llnew = stcoxem_cox_pass(t0, t, d, wt, strat_rows, S, X, p, zbar, bnew, scnew, infnew)
             if (llnew < .) {
                 if (llnew >= llv - 1e-12*(abs(llv)+1)) break;
             };
@@ -1858,7 +2352,7 @@ real scalar stcoxem_cox_ll(
 real scalar stcoxem_profile_ll(
         real vector t0, real vector t, real vector d, real vector wt,
         real vector gidx, real scalar G, real vector strat, real scalar S,
-        real matrix X, real scalar p, real scalar N,
+        real matrix X, real scalar p, real rowvector zbar, real scalar N,
         real scalar maxiter, real scalar coxiter, real scalar tol,
         real scalar ltol, real scalar accelmode, real scalar theta_fixed,
         real vector beta_warm,
@@ -1868,7 +2362,7 @@ real scalar stcoxem_profile_ll(
     real vector H0diff_r, Hi_r, Di_r, offset_r
     real scalar nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r
 
-    stcoxem_em_core(t0, t, d, wt, gidx, G, strat, S, X, p, N,
+    stcoxem_em_core(t0, t, d, wt, gidx, G, strat, S, X, p, zbar, N,
         maxiter, coxiter, tol, ltol, accelmode, 1, 0, 0,
         beta_warm, theta_fixed,
         beta_out, theta_r, iter_r, converged_r, H0diff_r, Hi_r, Di_r, ll_r, offset_r,
@@ -1889,7 +2383,7 @@ real scalar stcoxem_profile_ll(
 real scalar stcoxem_profile_bound(
         real vector t0, real vector t, real vector d, real vector wt,
         real vector gidx, real scalar G, real vector strat, real scalar S,
-        real matrix X, real scalar p, real scalar N,
+        real matrix X, real scalar p, real rowvector zbar, real scalar N,
         real scalar maxiter, real scalar coxiter, real scalar tol,
         real scalar ltol, real scalar accelmode, real scalar theta_hat,
         real vector beta_hat,
@@ -1910,7 +2404,7 @@ real scalar stcoxem_profile_bound(
         if (theta_out < theta_floor | theta_out > 1e6) {
             return(direction < 0 ? theta_floor : 1e6)
         }
-        ll_out = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_out = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol,ltol,accelmode,theta_out,beta_cur, beta_new,conv)
         beta_cur = beta_new
         if (showprog) printf(".")
@@ -1923,7 +2417,7 @@ real scalar stcoxem_profile_bound(
     step = 0
     while (step < 60) {
         mid = sqrt(theta_in * theta_out)
-        ll_mid = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_mid = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol,ltol,accelmode,mid,beta_cur, beta_new,conv)
         beta_cur = beta_new
         if (showprog) printf(".")
@@ -1949,13 +2443,13 @@ real scalar stcoxem_profile_bound(
 // ---------------------------------------------------------------------
 void stcoxem_lnu(string scalar xbvar, string scalar sharedvar,
         string scalar stratvar, string scalar wtvar, string scalar touse,
-        string scalar outvar)
+        string scalar outvar, string scalar zgvar, string scalar fvar)
 {
     real vector t0, t, d, eta, gidx, strat, wt, Wsum, Wcnt, Wi
     real vector offset, offold, H0diff_all, Hrow, Hi, Di, w1, ridx
-    real vector score_s, rowH0diff_s
-    real matrix info_s, rowDbar1_s, rowSbar1_s
-    real scalar N, G, S, s, r, it, maxit, conv, theta, a, pl_ll_s
+    real vector score_s, rowH0diff_s, zg, fv, A_s, Ar_s
+    real matrix info_s, rowDbar1_s, rowSbar1_s, B_s, C_s
+    real scalar N, G, S, s, r, it, maxit, conv, theta, a, pl_ll_s, dotvc
     transmorphic strat_rows
 
     theta = st_numscalar("e(theta)")
@@ -1969,6 +2463,14 @@ void stcoxem_lnu(string scalar xbvar, string scalar sharedvar,
     N = rows(t)
     S = max(strat)
     eta = eta :- mean(eta)
+    // tvc(): z'g (one column, coefficient 1) and f(t); centring z'g leaves u
+    // unchanged (the shift c*f(tau) is common to the risk set at tau)
+    dotvc = (zgvar != "")
+    if (dotvc) {
+        zg = st_data(., zgvar, touse)
+        zg = zg :- mean(zg)
+        fv = st_data(., fvar, touse)
+    }
 
     Wsum = J(G,1,0)
     Wcnt = J(G,1,0)
@@ -1991,6 +2493,15 @@ void stcoxem_lnu(string scalar xbvar, string scalar sharedvar,
         for (s=1; s<=S; s++) {
             ridx = asarray(strat_rows, s)
             if (rows(ridx)==0) continue
+            if (dotvc) {
+                // rowA = sum over the record's interval of exp(z'g f) dL0
+                stcoxem_stratum_pass_tvc(J(rows(ridx),0,.), zg[ridx], fv[ridx],
+                    t0[ridx], t[ridx], d[ridx], wt[ridx], J(0,1,.), 1,
+                    eta[ridx] :+ offset[ridx], 0, 0,
+                    score_s, info_s, pl_ll_s, A_s, Ar_s, B_s, C_s, rowSbar1_s)
+                H0diff_all[ridx] = A_s
+                continue
+            }
             stcoxem_stratum_pass(J(rows(ridx),0,.), t0[ridx], t[ridx], d[ridx],
                 wt[ridx], eta[ridx] :+ offset[ridx], 0,
                 score_s, info_s, pl_ll_s, rowH0diff_s, rowDbar1_s, rowSbar1_s)
@@ -2026,7 +2537,7 @@ void stcoxem_driver(
         string scalar genvar, real scalar reps, real scalar bsseed,
         real scalar usebswarm, real scalar doplci, real scalar level,
         real scalar doplse, string scalar ufvar, string scalar clusvar,
-        real scalar dolrtest)
+        real scalar dolrtest, string scalar tvcvars, string scalar fvar)
 {
     real vector t0, t, d, cid, strat, wt, subj
     real matrix X
@@ -2057,6 +2568,7 @@ void stcoxem_driver(
     else {
         X = J(rows(t),0,.)
         p = 0
+        xnames = J(1,0,"")
     };
     N = rows(t)
 
@@ -2070,13 +2582,34 @@ void stcoxem_driver(
         X = X :- xbar
     };
 
+    // 1.1.0, tvc(): X becomes (Xm, Z, f) -- the q tvc columns centred at
+    // zbar, then f(t) per record (read only at failure times); p counts the
+    // coefficients (pm main + q tvc). q = cols(zbar) = 0 without tvc().
+    real scalar q, pm
+    real rowvector zbar
+    real matrix Z
+    string matrix cstripe
+    zbar = J(1,0,.)
+    q    = 0
+    pm   = p
+    if (strtrim(tvcvars) != "") {
+        Z    = st_data(., tokens(tvcvars), touse)
+        q    = cols(Z)
+        zbar = mean(Z)
+        X    = (X, Z :- zbar, st_data(., fvar, touse))
+        p    = pm + q
+        Z    = J(0,0,.)
+        cstripe = (J(pm,1,"main") \ J(q,1,"tvc")), (xnames' \ tokens(tvcvars)')
+    }
+    else if (p>0) cstripe = (J(p,1,""), xnames')
+
     gidx = stcoxem_group(cid, G)
     real scalar GS
     real vector sgidx
     sgidx = stcoxem_group(subj, GS)
 
     // ---- main fit: cold-started at beta=0, theta=0.5 ----
-    stcoxem_em_core(t0, t, d, wt, gidx, G, strat, S, X, p, N,
+    stcoxem_em_core(t0, t, d, wt, gidx, G, strat, S, X, p, zbar, N,
         maxiter, coxiter, tol, ltol, accelmode, 0, dolog, dodots, J(p,1,0), 0.5,
         beta, theta, iter, converged, H0diff_all, Hi, Di, ll, offset,
         n_theta_att, n_theta_acc, n_beta_att, n_beta_acc, n_sq_att, n_sq_acc)
@@ -2097,7 +2630,7 @@ void stcoxem_driver(
     if (dolrtest) {
         // (names llcmp*: ll_c is already the plse centre point below)
         real scalar llcmp, llcmp_conv
-        llcmp = stcoxem_cox_ll(t0, t, d, wt, strat, S, X, p, 1e-10, 1e-12, 100, llcmp_conv)
+        llcmp = stcoxem_cox_ll(t0, t, d, wt, strat, S, X, p, zbar, 1e-10, 1e-12, 100, llcmp_conv)
         st_numscalar("r(ll_c)", llcmp)
         st_numscalar("r(ll_c_conv)", llcmp_conv)
     }
@@ -2124,10 +2657,10 @@ void stcoxem_driver(
 
         if (showprog_pl) printf("  Profile-likelihood CI for theta: ")
         theta_pl_lower = stcoxem_profile_bound(t0, t, d, wt, gidx, G, strat, S,
-            X, p, N, maxiter, coxiter, tol, ltol, accelmode, theta, beta,
+            X, p, zbar, N, maxiter, coxiter, tol, ltol, accelmode, theta, beta,
             target_ll, -1, 1e-6, showprog_pl, n_pl_nonconv)
         theta_pl_upper = stcoxem_profile_bound(t0, t, d, wt, gidx, G, strat, S,
-            X, p, N, maxiter, coxiter, tol, ltol, accelmode, theta, beta,
+            X, p, zbar, N, maxiter, coxiter, tol, ltol, accelmode, theta, beta,
             target_ll, 1, 1e-6, showprog_pl, n_pl_nonconv)
         if (showprog_pl) printf("\n")
 
@@ -2168,20 +2701,20 @@ void stcoxem_driver(
 
         real scalar ll_c, conv_c
         real vector beta_c
-        ll_c = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_c = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol_pl,ltol_pl,accelmode, theta, beta, beta_c, conv_c)
         if (!conv_c) n_prof_nonconv = n_prof_nonconv + 1
 
-        ll_p1 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_p1 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol_pl,ltol_pl,accelmode, theta+h1, beta_c, beta_p1, conv_p1)
         if (!conv_p1) n_prof_nonconv = n_prof_nonconv + 1
-        ll_m1 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_m1 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol_pl,ltol_pl,accelmode, theta-h1, beta_c, beta_m1, conv_m1)
         if (!conv_m1) n_prof_nonconv = n_prof_nonconv + 1
-        ll_p2 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_p2 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol_pl,ltol_pl,accelmode, theta+h2, beta_c, beta_p2, conv_p2)
         if (!conv_p2) n_prof_nonconv = n_prof_nonconv + 1
-        ll_m2 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,N,
+        ll_m2 = stcoxem_profile_ll(t0,t,d,wt,gidx,G,strat,S,X,p,zbar,N,
             maxiter,coxiter,tol_pl,ltol_pl,accelmode, theta-h2, beta_c, beta_m2, conv_m2)
         if (!conv_m2) n_prof_nonconv = n_prof_nonconv + 1
 
@@ -2229,7 +2762,25 @@ void stcoxem_driver(
     // ---- ONE extra pass at the converged (beta,offset), only if oim/
     //      robust was requested: infotot plus the rowDbar1/rowSbar1
     //      sensitivity outputs. ----
-    if (p>0 & (vcemode==1 | vcemode==2)) {
+    // tvc(): the same pass from the tvc sweep. Per record, B (sum of
+    // exp(z'g f) dL0 xt(tau)) takes the place of X:*H0diff_all, C (sum of
+    // exp(z'g f) dL0 xbar(tau)) the place of rowDbar1, xt(t_j) = (xm_j,
+    // z_j f(t_j)) the place of x_j in the event term, and exp(xm'bm) the
+    // place of exp(x'b) (tvc_design.md section 3, M2).
+    real matrix XH_all, Xown
+    real vector rm_all
+    if (p>0 & q>0 & (vcemode==1 | vcemode==2)) {
+        real vector sc_tv, A_tv, Aref_tv
+        real scalar pl_tv
+        stcoxem_tvc_pass_all(X, p, zbar, t0, t, d, wt, beta, offset,
+            strat_rows, S, 1, sc_tv, infotot, pl_tv, A_tv, Aref_tv,
+            XH_all, rowDbar1_all, rowSbar1_all)
+        Xown = X[|1,1 \ N,p|]
+        Xown[|1,pm+1 \ N,p|] = Xown[|1,pm+1 \ N,p|] :* X[.,p+1]
+        if (pm>0) rm_all = exp(X[|1,1 \ N,pm|]*beta[|1 \ pm|])
+        else      rm_all = J(N,1,1)
+    }
+    else if (p>0 & (vcemode==1 | vcemode==2)) {
         real vector etasens
         etasens = X*beta :+ offset
         rowDbar1_all = J(N,p,0)
@@ -2274,7 +2825,7 @@ void stcoxem_driver(
     //      for theta's SE. Beta's oim SE matches -stcox- to ~1.6%.
     if (p>0) {
         st_matrix("stcoxem_b", beta')
-        st_matrixcolstripe("stcoxem_b", (J(p,1,""), xnames'))
+        st_matrixcolstripe("stcoxem_b", cstripe)
     }
     else {
         st_matrix("stcoxem_b", J(1,0,.))
@@ -2304,8 +2855,14 @@ void stcoxem_driver(
             // per-record sensitivity dS_beta/du_i, summed by cluster
             // (deliberately WITHOUT the offset -- it is a derivative wrt u)
             real matrix infl_rec
-            r0       = wt :* exp(X*beta)
-            infl_rec = r0 :* (rowDbar1_all - X:*H0diff_all)
+            if (q>0) {
+                r0       = wt :* rm_all
+                infl_rec = r0 :* (rowDbar1_all - XH_all)
+            }
+            else {
+                r0       = wt :* exp(X*beta)
+                infl_rec = r0 :* (rowDbar1_all - X:*H0diff_all)
+            }
             infl_clust = J(G,p,0)
             for (r=1; r<=N; r++) {
                 infl_clust[gidx[r],.] = infl_clust[gidx[r],.] + infl_rec[r,.]
@@ -2342,8 +2899,8 @@ void stcoxem_driver(
             st_numscalar("r(schur_term)", schur_term)
 
             st_matrix("stcoxem_V", Vbeta)
-            st_matrixcolstripe("stcoxem_V", (J(p,1,""), xnames'))
-            st_matrixrowstripe("stcoxem_V", (J(p,1,""), xnames'))
+            st_matrixcolstripe("stcoxem_V", cstripe)
+            st_matrixrowstripe("stcoxem_V", cstripe)
         }
         else {
             if (Ctt - Mtt > 0) se_theta = sqrt(1/(Ctt-Mtt))
@@ -2374,9 +2931,16 @@ void stcoxem_driver(
             real matrix Ucluster, Bread, Meat, eventterm, atriskterm, Utot
             real vector r0_robust
             st_matrix("stcoxem_Vmb", Vbeta)
-            r0_robust  = wt :* exp(X*beta :+ offset)
-            eventterm  = (wt :* d) :* (X - rowSbar1_all)
-            atriskterm = r0_robust :* (rowDbar1_all - X:*H0diff_all)
+            if (q>0) {
+                r0_robust  = wt :* rm_all :* exp(offset)
+                eventterm  = (wt :* d) :* (Xown - rowSbar1_all)
+                atriskterm = r0_robust :* (rowDbar1_all - XH_all)
+            }
+            else {
+                r0_robust  = wt :* exp(X*beta :+ offset)
+                eventterm  = (wt :* d) :* (X - rowSbar1_all)
+                atriskterm = r0_robust :* (rowDbar1_all - X:*H0diff_all)
+            }
             Utot       = eventterm + atriskterm
             Ucluster   = J(Gc,p,0)
             for (r=1; r<=N; r++) {
@@ -2386,8 +2950,8 @@ void stcoxem_driver(
             Meat  = cross(Ucluster, Ucluster)
             Vbeta = (Gc/(Gc-1)) * (Bread * Meat * Bread)
             st_matrix("stcoxem_V", Vbeta)
-            st_matrixcolstripe("stcoxem_V", (J(p,1,""), xnames'))
-            st_matrixrowstripe("stcoxem_V", (J(p,1,""), xnames'))
+            st_matrixcolstripe("stcoxem_V", cstripe)
+            st_matrixrowstripe("stcoxem_V", cstripe)
         };
     }
     else if (vcemode == 3) {
@@ -2457,7 +3021,7 @@ void stcoxem_driver(
             bs_X     = (p>0 ? X[ridx_all,.] : J(rows(ridx_all),0,.))
 
             stcoxem_em_core(bs_t0, bs_t, bs_d, bs_wt, bs_gidx, G, bs_strat, S,
-                bs_X, p, rows(ridx_all), maxiter, coxiter, tol, ltol, accelmode, 0, 0, 0,
+                bs_X, p, zbar, rows(ridx_all), maxiter, coxiter, tol, ltol, accelmode, 0, 0, 0,
                 (usebswarm ? beta : J(p,1,0)), (usebswarm ? theta : 0.5),
                 beta_r, theta_r, iter_r, converged_r, H0diff_r, Hi_r, Di_r, ll_r,
                 offset_r, nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r)
@@ -2533,12 +3097,12 @@ void stcoxem_driver(
         st_matrix("boot_outcome_all", outcome_all)
         if (p>0) {
             st_matrix("boot_beta_all", beta_all)
-            st_matrixcolstripe("boot_beta_all", (J(p,1,""), xnames'))
+            st_matrixcolstripe("boot_beta_all", cstripe)
         }
         if (p>0) {
             st_matrix("stcoxem_V", Vbeta)
-            st_matrixcolstripe("stcoxem_V", (J(p,1,""), xnames'))
-            st_matrixrowstripe("stcoxem_V", (J(p,1,""), xnames'))
+            st_matrixcolstripe("stcoxem_V", cstripe)
+            st_matrixrowstripe("stcoxem_V", cstripe)
         }
     };
 
@@ -2547,7 +3111,11 @@ void stcoxem_driver(
     real scalar H0mean
     real vector H0_subj
     // rev 47a: baseline back from x = xbar to x = 0
-    if (p>0) H0diff_all = H0diff_all :* exp(-(xbar*beta))
+    // (1.1.0, tvc(): em_core's H0diff_all is already at the original z = 0)
+    if (q>0) {
+        if (pm>0) H0diff_all = H0diff_all :* exp(-(xbar*beta[|1 \ pm|]))
+    }
+    else if (p>0) H0diff_all = H0diff_all :* exp(-(xbar*beta))
     H0_subj = J(GS,1,0)
     for (r=1; r<=N; r++) {
         H0_subj[sgidx[r]] = H0_subj[sgidx[r]] + H0diff_all[r]

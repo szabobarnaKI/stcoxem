@@ -1,8 +1,9 @@
-*! version 1.0.1  07dec2026  Barna Szabo-Soderberg (stcoxem rev 57)
-* stcoxem_p.ado -- predict after stcoxem with weights (rev 51, 2026-11-26)
+*! version 1.1.0  19dec2026  Barna Szabo-Soderberg
+* stcoxem_p.ado -- predict after stcoxem (weighted fits and fits with tvc())
 *
-* Set as e(predict) by stcoxem for pweighted fits only (unweighted fits use
-* stcox_p directly). stcox's own refit after shared() would re-solve a
+* Set as e(predict) by stcoxem for pweighted fits and fits with tvc()
+* (other unweighted fits use stcox_p directly). After tvc(): xb, stdp, hr
+* as stcox (stcox_p), effects from stcoxem, everything else stcox_p's error. stcox's own refit after shared() would re-solve a
 * weighted penalized fit, which is a different estimator from stcoxem's
 * "weight k = k copies of the group" (probe 2/3, 2026-11-25). Hence:
 *  - effects, atfrailty: stcoxem's own frailties, ln u rebuilt at e(b) and
@@ -38,6 +39,17 @@ program stcoxem_p, sort
         exit
     }
     local atf = ("`atfrailty1'" != "" | `"`atfrailty'"' != "")
+
+    * ---- tvc(): as stcox after tvc(), only xb, stdp and hr (stcox_p on the
+    *      posted results, also its error for everything else); effects is
+    *      stcoxem's own (frailties under the time-varying predictor)
+    if `"`e(tvc)'"' != "" {
+        if "`type'" == "effects" & !`atf' & "`partial'`offset'" == "" {
+            Effects `anything' `if' `in'
+        }
+        else stcox_p `zero'
+        exit
+    }
 
     * ---- effects: stcoxem's own log frailties ----
     if "`type'" == "effects" & !`atf' {

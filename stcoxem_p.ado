@@ -1,4 +1,4 @@
-*! version 1.1.0  19dec2026  Barna Szabo-Soderberg
+*! version 1.1.1  20dec2026  Barna Szabo-Soderberg
 * stcoxem_p.ado -- predict after stcoxem (weighted fits and fits with tvc())
 *
 * Set as e(predict) by stcoxem for pweighted fits and fits with tvc()
@@ -18,7 +18,7 @@
 * Anything else (invalid combinations) goes to stcox_p for its own error.
 
 program stcoxem_p, sort
-    version 19.0
+    version 16.0
     if "`e(cmd2)'" != "stcox" | "`e(estimator)'" != "em" {
         error 301
     }

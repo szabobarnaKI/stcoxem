@@ -1,11 +1,12 @@
 # stcoxem
 
-**Version 1.1.0** (19 December 2026)  
+**Version 1.1.1** (20 December 2026)  
 Author: Barna Szabo-Soderberg, Karolinska Institutet
 
 `stcoxem` fits the Cox proportional hazards model with a shared gamma frailty,
 the model of `stcox, shared()`, by the EM algorithm of Klein (1992),
-implemented in Mata for large data. Stata 19 or later.
+implemented in Mata for large data. Stata 16 or later; so far tested on Stata 19 only, and
+feedback about tests on earlier versions is appreciated.
 
 * Estimates (coefficients, frailty variance theta, frailties, baseline hazard,
   log likelihood) agree with `stcox, shared()`.

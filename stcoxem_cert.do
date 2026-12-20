@@ -1,4 +1,4 @@
-* stcoxem_cert.do -- certification script for stcoxem 1.1.0
+* stcoxem_cert.do -- certification script for stcoxem 1.1.1
 * 1.0.1: c12-c20, the items of revision_backlog.md (B numbers); SUMMARY block
 * rev 55: Aitken probe removed from c0; c11 asserts that accelerate(aitken),
 *   squarem and none converge to the same theta on simulated and registry data.
@@ -37,7 +37,7 @@
 *      c21 default texp   c22 variable in both lists, ln(_t)
 *      c23 factor variable in tvc(), step texp   c24 delayed entry
 
-version 19
+version 16
 clear all
 discard
 set more off
@@ -175,7 +175,7 @@ program define c1
     local f `"`r(fn)'"'
     mata: l_ = cat(st_local("f")); st_local("v1", l_[1])
     di as txt "  first line: `v1'"
-    check "a: version 1.1.0 loaded" strpos(`"`v1'"', "version 1.1.0") > 0
+    check "a: version 1.1.1 loaded" strpos(`"`v1'"', "version 1.1.1") > 0
     findfile stcoxem_p.ado
     findfile stcoxem.sthlp
     findfile stcoxem_postestimation.sthlp
@@ -432,9 +432,12 @@ program define c7
     rcis "h: nlcom" 0 nlcom exp(_b[x1])
     rcis "i: margins" 0 margins x3
     rcis "j: estimates table" 0 estimates table eF eR, stats(theta se_theta ll)
-    rcis "k: estat gofplot" 0 estat gofplot
-    capture noisily graph export "$TDIR/stcoxem_cert_gofplot.png", replace width(1200)
-    if !_rc global PNGS $PNGS stcoxem_cert_gofplot.png
+    * estat gofplot exists from Stata 18 on
+    if c(stata_version) >= 18 {
+        rcis "k: estat gofplot" 0 estat gofplot
+        capture noisily graph export "$TDIR/stcoxem_cert_gofplot.png", replace width(1200)
+        if !_rc global PNGS $PNGS stcoxem_cert_gofplot.png
+    }
     rcis "l: stcurve" 0 stcurve, survival at(x2=0) at(x2=1)
     capture noisily graph export "$TDIR/stcoxem_cert_stcurve.png", replace width(1200)
     if !_rc global PNGS $PNGS stcoxem_cert_stcurve.png
@@ -646,7 +649,7 @@ program define matafromado
     local fn `"`r(fn)'"'
     tempfile mf
     mata: u_L = cat(st_local("fn")); u_s = strtrim(u_L); u_a = selectindex(u_s :== "mata:"); u_e = selectindex(u_s :== "end")
-    mata: u_e = select(u_e, u_e :> u_a[1]); u_fh = fopen(st_local("mf"), "w"); fput(u_fh, "version 19")
+    mata: u_e = select(u_e, u_e :> u_a[1]); u_fh = fopen(st_local("mf"), "w"); fput(u_fh, "version 16")
     mata: for (u_i = u_a[1]; u_i <= u_e[1]; u_i++) fput(u_fh, u_L[u_i]); fclose(u_fh)
     quietly run `"`mf'"'
 end
@@ -1017,11 +1020,11 @@ program define c20
     quietly replace x1 = . if id == `sid'
     quietly stcoxem x1 x2 i.x3, shared(gid) nolog vce(none) nolrtest forceshared
     check "B10: not when the subject is outside the sample" "`e(sh_warn)'" == ""
-    * B12: the help file says Stata 19
+    * B12: the help file states the version requirement
     quietly findfile stcoxem.sthlp
     local f `"`r(fn)'"'
-    mata: st_numscalar("u_n", any(strpos(cat(st_local("f")), "Stata 19")))
-    check "B12: the help file says Stata 19" scalar(u_n) == 1
+    mata: st_numscalar("u_n", any(strpos(cat(st_local("f")), "Stata 16 or later")))
+    check "B12: the help file says Stata 16 or later" scalar(u_n) == 1
     * B16: time-series operators refused
     simdata
     bysort gid (id): gen int seq = _n
@@ -1154,7 +1157,7 @@ if "$FAILED" != "" {
     di as err _n "FAILED: $FAILED"
     local rc 9
 }
-else di as res _n "STCOXEM 1.1.0 CERTIFICATION PASSED"
+else di as res _n "STCOXEM 1.1.1 CERTIFICATION PASSED"
 di as txt _n "<<<SUMMARY stcoxem_cert"
 di "Stata " c(stata_version) " " c(os) " " c(current_date) " " c(current_time)
 di "run: $C_DONE"

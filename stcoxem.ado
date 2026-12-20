@@ -1,4 +1,4 @@
-*! version 1.1.0  19dec2026  Barna Szabo-Soderberg
+*! version 1.1.1  20dec2026  Barna Szabo-Soderberg
 
 * Cox model with shared gamma frailty, fit by the EM algorithm of Klein (1992).
 * https://github.com/szabobarnaKI/stcoxem
@@ -18,7 +18,7 @@
 * bootstrap; e(mem_est) is a lower bound.
 
 program define stcoxem, eclass sortpreserve
-    version 19.0
+    version 16.0
     * rev 51: hidden subcommand for stcoxem_p -- ln u at e(b), e(theta)
     if `"`1'"' == "_lnu" {
         gettoken sub 0 : 0
@@ -52,7 +52,7 @@ end
 
 
 program define Estimate, eclass
-    version 19.0
+    version 16.0
     local cmdline : copy local 0
 
     * rev 49: default=none -- an optional varlist left empty otherwise
@@ -956,7 +956,7 @@ end
 * <generate>S# (# = 1..p+q) for each record.
 * ---------------------------------------------------------------------
 program define TvcSweep, rclass
-    version 19.0
+    version 16.0
     syntax [varlist(numeric default=none)] [if] [in], TVC(varlist numeric) ///
         B(name) WT(varname numeric) OFFset(varname numeric) GENerate(name) ///
         [ TEXP(string asis) STRata(varname numeric) ]

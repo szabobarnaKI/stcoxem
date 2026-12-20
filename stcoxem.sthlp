@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.1.0  19dec2026}{...}
+{* *! version 1.1.1  20dec2026}{...}
 {vieweralsosee "stcoxem postestimation" "help stcoxem_postestimation"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox" "help stcox"}{...}
@@ -102,7 +102,9 @@ only (or with time-varying covariates only).{p_end}
 See {help stcoxem postestimation} for features available after
 estimation.{p_end}
 {p 4 6 2}
-{cmd:stcoxem} requires Stata 19 or later.{p_end}
+{cmd:stcoxem} requires Stata 16 or later. So far, it has been tested on Stata 19 only; feedback about tests on
+earlier versions is appreciated
+({browse "https://github.com/szabobarnaKI/stcoxem/issues":github.com/szabobarnaKI/stcoxem/issues}).{p_end}
 
 {p 4 4 2}
 Typing {cmd:stcoxem} without arguments redisplays the last

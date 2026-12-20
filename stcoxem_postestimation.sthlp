@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.1.0  19dec2026}{...}
+{* *! version 1.1.1  20dec2026}{...}
 {vieweralsosee "stcoxem" "help stcoxem"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox postestimation" "help stcox_postestimation"}{...}
@@ -31,7 +31,7 @@ the concordance probability{p_end}
 {synopt:{helpb stcox diagnostics:estat phtest}}test
 proportional-hazards assumption based on Schoenfeld residuals{p_end}
 {synopt:{helpb estat gofplot}}goodness-of-fit
-plot{p_end}
+plot (Stata 18 or later){p_end}
 {synopt:{helpb stcurve}}plot the survivor, hazard, and cumulative hazard
 functions{p_end}
 {synopt:{helpb estat ic}}Akaike's and Schwarz's Bayesian information criteria

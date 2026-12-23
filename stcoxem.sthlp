@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.1.1  20dec2026}{...}
+{* *! version 1.2.0  22dec2026}{...}
 {vieweralsosee "stcoxem postestimation" "help stcoxem_postestimation"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox" "help stcox"}{...}
@@ -48,6 +48,10 @@ hazard within each stratum{p_end}
 {synopt:{opt bsseed(#)}}random-number seed for {cmd:vce(bootstrap)}{p_end}
 {synopt:{opt bsw:armstart}}start each bootstrap replication from the
 estimates{p_end}
+{synopt:{opt par:allel(auto|#)}}run the bootstrap replications in several Stata
+processes at once (Windows){p_end}
+{synopt:{opt forcep:arallel}}allow {opt parallel()} on Linux and Mac
+(untested){p_end}
 {synopt:{opt nopl:se}}report the observed-information standard error of
 theta instead of the profile-likelihood one{p_end}
 {synopt:{opt pl:ci}}report a profile-likelihood confidence interval for
@@ -227,7 +231,7 @@ small-sample factor G/(G-1). It equals the cluster-robust variance of
 {cmd:vce(bootstrap)} resamples whole {opt shared()} groups with replacement
 ({opt reps()} times; each copy of a group is a new group) and refits the
 model; the standard errors of b and theta are the standard deviations of the
-replicates.
+replicates. {opt parallel()} runs the replications in several Stata processes.
 
 {phang2}
 {cmd:vce(none)} computes no standard errors: no {cmd:e(V)}, no Wald test, no
@@ -254,6 +258,21 @@ that the replications can be reproduced.
 instead of from b=0, theta=0.5. It is faster, but when theta is near 0 a
 replication may stop at a spurious solution with a large theta, inflating
 the standard error of theta; the default cold start avoids this.
+
+{marker parallel}{...}
+{phang}
+{cmd:parallel(auto}|{it:#}{cmd:)} runs the replications of {cmd:vce(bootstrap)} in several Stata processes at the
+same time. {cmd:parallel(auto)} uses at most 75% of the computer's logical processors and always leaves at least two
+free; {opt parallel(#)} uses at most {it:#} processes; a {it:#} above that maximum is reduced to it, with a note. Within
+the limit, fewer processes work while other programs keep the computer busy. The results are the same as
+without {opt parallel()}, whatever the number of processes. With other {cmd:vce()} types the option is ignored, with a
+note. {opt parallel()} works on Windows; on Linux and Mac it is ignored, with a note, unless {opt forceparallel} is
+specified. See {help stcoxem##rem_parallel:Parallel bootstrap} below.
+
+{phang}
+{opt forceparallel} runs {opt parallel()} also on Linux and Mac, where it has not been tested; feedback is appreciated
+({browse "https://github.com/szabobarnaKI/stcoxem/issues":github.com/szabobarnaKI/stcoxem/issues}). Without
+{opt parallel()} it implies {cmd:parallel(auto)}. On Windows it is not needed.
 
 {phang}
 {opt noplse} specifies that the standard error of theta be the
@@ -394,6 +413,7 @@ Remarks are presented under the following headings:
 
 {phang2}{help stcoxem##rem_stcox:Relation to stcox, shared()}{p_end}
 {phang2}{help stcoxem##rem_speed:Large data}{p_end}
+{phang2}{help stcoxem##rem_parallel:Parallel bootstrap}{p_end}
 {phang2}{help stcoxem##rem_theta:Standard error of theta}{p_end}
 {phang2}{help stcoxem##rem_ll:Log likelihood and tests}{p_end}
 {phang2}{help stcoxem##rem_h0:Baseline hazard and e(H0mean)}{p_end}
@@ -437,6 +457,40 @@ parameter per group. With very many groups this can be slow; see
 With {opt tvc()}, each EM iteration sums over the risk set at every failure
 time, so its time grows with the number of records times the number of
 distinct failure times, as for a fit on data split at the failure times.
+
+{marker rem_parallel}{...}
+{title:Parallel bootstrap}
+
+{pstd}
+Each bootstrap replication refits the model, so {cmd:vce(bootstrap)} takes long on large data or with {opt tvc()}. With
+{opt parallel()} the replications are shared among several Stata processes, which run in the background and close when
+the replications are finished:
+
+{phang2}{cmd:. stcoxem i.drug age, shared(id) vce(bootstrap) reps(200) bsseed(12345) parallel(auto)}{p_end}
+
+{pstd}
+Starting the processes takes several seconds, so a short bootstrap (a fast model, or few replications) gains little or
+nothing, or may even take longer. The gain is largest when a single replication takes seconds or more. It is
+smaller than the number of processes, because they share the computer's processors and memory.
+
+{pstd}
+The replications use the same random draws in the same order as without {opt parallel()}, so the same {opt bsseed()}
+gives the same results. {cmd:e(boot_reps_parallel)} and {cmd:e(boot_workers)} record how many replications were run by
+the processes, and by how many of them. Replications that the processes do not finish are run in the current Stata; if
+no process can be started, all of them are, with a note.
+
+{pstd}
+Each process holds its own copy of the estimation data; fewer are started if memory is short. If you press {hi:Break}
+or an error occurs, the processes are stopped and their temporary files deleted. {opt parallel()} requires that your
+Stata license allows several Stata sessions on the computer at the same time.
+
+{pstd}
+In Stata/MP, the replications of {cmd:vce(bootstrap)} run on one processor each, with or without
+{opt parallel()}, because this was faster in all data tried; the {helpb processors:set processors} setting is restored
+afterward.
+
+{pstd}
+So far, {opt parallel()} has been tested on Stata 19 on Windows only. Stata 16 to 18, Linux, and Mac are untested.
 
 {marker rem_theta}{...}
 {title:Standard error of theta}
@@ -527,6 +581,9 @@ variation, theta approaches 0 and EM converges slowly; check
 {pstd}Bootstrap standard errors{p_end}
 {phang2}{cmd:. stcoxem age female, shared(patient) vce(bootstrap) reps(200) bsseed(12345)}{p_end}
 
+{pstd}The same, with the replications in several Stata processes{p_end}
+{phang2}{cmd:. stcoxem age female, shared(patient) vce(bootstrap) reps(200) bsseed(12345) parallel(auto)}{p_end}
+
 {pstd}Estimates only, for large data{p_end}
 {phang2}{cmd:. stcoxem age female, shared(patient) vce(none) nolrtest nolog}{p_end}
 
@@ -609,6 +666,8 @@ theta{p_end}
 {synopt:{cmd:e(boot_reps_badbeta)}}number of replications with invalid
 b{p_end}
 {synopt:{cmd:e(boot_avg_iter)}}average EM iterations per replication{p_end}
+{synopt:{cmd:e(boot_reps_parallel)}}number of replications run by the processes of {opt parallel()}{p_end}
+{synopt:{cmd:e(boot_workers)}}number of processes that ran replications ({opt parallel()}){p_end}
 
 {synoptset 24 tabbed}{...}
 {p2col 5 24 28 2: Macros}{p_end}

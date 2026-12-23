@@ -1,7 +1,10 @@
-*! version 1.1.1  20dec2026  Barna Szabo-Soderberg
+*! version 1.2.0  22dec2026  Barna Szabo-Soderberg
 
 * Cox model with shared gamma frailty, fit by the EM algorithm of Klein (1992).
 * https://github.com/szabobarnaKI/stcoxem
+*
+* PARALLEL BOOTSTRAP: parallel() runs the replications in batch Statas started
+* through stcoxem.jar (javacall); without the option no Java is used.
 *
 * DATA: must be -stset- (_t0 _t _d _st); counting-process data and left
 * truncation supported; covariate effects varying with time via tvc()/texp().
@@ -29,6 +32,18 @@ program define stcoxem, eclass sortpreserve
     if `"`1'"' == "_tvcsweep" {
         gettoken sub 0 : 0
         TvcSweep `0'
+        exit
+    }
+    * hidden subcommands of parallel(): the scheduler (called by the Mata code of
+    * the main Stata) and one worker process
+    if `"`1'"' == "_pboot" {
+        gettoken sub 0 : 0
+        ParBoot `0'
+        exit
+    }
+    if `"`1'"' == "_pworker" {
+        gettoken sub 0 : 0
+        ParWorker `0'
         exit
     }
     if replay() {
@@ -64,7 +79,8 @@ program define Estimate, eclass
           ACCELerate(string) noAItken LEVEL(cilevel) noHR noHEADer noCOEF ///
           REPS(integer 50) BSSEED(integer -1) BSWarmstart PLci noPLse ///
           UFrailty(name) noLRtest ESTImate FORCEShared ///
-          TVC(varlist numeric fv) TEXP(string asis) * ]
+          TVC(varlist numeric fv) TEXP(string asis) ///
+          PARallel(string) FORCEParallel * ]
 
     * rev 49: display options (cformat() etc.) as in stcox
     _get_diopts diopts options, `options'
@@ -136,6 +152,33 @@ program define Estimate, eclass
     if "`vce'"=="bootstrap" & `reps' < 2 {
         di as err "reps() must be at least 2 for vce(bootstrap)"
         exit 198
+    }
+
+    * ---- parallel(): auto (also when empty) or the largest number of worker
+    *      processes; only for the bootstrap, and on Windows unless
+    *      forceparallel ----
+    local dopar 0
+    if `"`parallel'"' == "" & regexm(`"`cmdline'"', "[ ,]par[a-z]*\( *\)") local parallel auto
+    if "`forceparallel'" != "" & `"`parallel'"' == "" local parallel auto
+    if `"`parallel'"' != "" {
+        if `"`parallel'"' != "auto" {
+            capture confirm integer number `parallel'
+            local parbad = _rc
+            if !`parbad' {
+                if `parallel' < 1 local parbad 1
+            }
+            if `parbad' {
+                di as err "parallel() must be auto or a positive integer"
+                exit 198
+            }
+        }
+        if "`vce'" != "bootstrap" {
+            di as txt "note: parallel() is used only with vce(bootstrap); option ignored."
+        }
+        else if c(os) != "Windows" & "`forceparallel'" == "" {
+            di as txt "note: parallel() is ignored on this operating system; see option forceparallel."
+        }
+        else local dopar 1
     }
 
     * ---- weights: taken from -stset- ---------------------------------------
@@ -435,12 +478,38 @@ program define Estimate, eclass
         capture matrix drop `m'
     }
 
+    * ---- parallel(): job folder (par_dir stays empty if it cannot be used) ----
+    local par_dir
+    local par_cap 1
+    local par_exe
+    local par_pre
+    if `dopar' {
+        ParSetup `parallel'
+    }
+    * bootstrap replications run faster with one processor in Stata/MP; the
+    * driver switches to it for the replications and back (0 = nothing to do)
+    local bs_procs 0
+    if `vcemode' == 3 & c(MP) {
+        if c(processors) > 1 local bs_procs = c(processors)
+    }
+    if `"`par_dir'"' != "" | `bs_procs' local par_pre "capture noisily"
+
     * ================= hand off to Mata =================================
-    mata: stcoxem_driver( ///
+    * (captured if there is something to undo after an error or Break: the
+    * processors setting, the workers and their folder)
+    `par_pre' mata: stcoxem_driver( ///
         "`xvars_revar'", "`sharedid'", "`stratid'", "`wt'", "`touse'", "`subjid'", ///
         `S', `maxiter', `coxiter', `tolerance', `ltolerance', `dolog', `dodots', `accelmode', ///
         `vcemode', "`genvar'", `reps', `bsseed', `usebswarm', `doplci', `level', ///
         `doplse', "`ufvar'", "`clid'", `dolrtest', "`tvc_revar'", "`tvcfvar'")
+    if "`par_pre'" != "" {
+        local rc = _rc
+        if `rc' {
+            if `bs_procs' quietly set processors `bs_procs'
+            if `"`par_dir'"' != "" ParStop `"`par_dir'"'
+            exit `rc'
+        }
+    }
 
     * ---- copy r() at once: later commands overwrite it ----
     local rlist theta ll N_orig N_subj N_clust N_clust_vce H0mean iter converged ///
@@ -448,12 +517,13 @@ program define Estimate, eclass
         schur_term theta_pl_lower theta_pl_upper theta_pl_nonconv aitken_theta_att ///
         aitken_theta_acc aitken_beta_att aitken_beta_acc squarem_att squarem_acc ///
         boot_reps boot_reps_used boot_reps_maxiter boot_reps_badtheta ///
-        boot_reps_badbeta boot_avg_iter
+        boot_reps_badbeta boot_avg_iter boot_reps_parallel boot_workers
     if `dolrtest' local rlist `rlist' ll_c ll_c_conv
     foreach s of local rlist {
         tempname R_`s'
         scalar `R_`s'' = r(`s')
     }
+    if `"`par_dir'"' != "" ParStop `"`par_dir'"'
     tempname bfit Vfit Vmbfit
     local haveb 0
     local haveV 0
@@ -710,6 +780,10 @@ program define Estimate, eclass
         ereturn scalar boot_reps_badtheta = `R_boot_reps_badtheta'
         ereturn scalar boot_reps_badbeta  = `R_boot_reps_badbeta'
         ereturn scalar boot_avg_iter      = `R_boot_avg_iter'
+        if `"`par_dir'"' != "" {
+            ereturn scalar boot_reps_parallel = `R_boot_reps_parallel'
+            ereturn scalar boot_workers       = `R_boot_workers'
+        }
         if !`usebswarm' ereturn local boot_start "cold"
         else            ereturn local boot_start "warm"
         tempname boot_theta_all boot_iter_all boot_outcome_all
@@ -994,6 +1068,147 @@ program define TvcSweep, rclass
     return matrix score = `sc'
     return matrix info = `inf'
 end
+
+* ---------------------------------------------------------------------
+* parallel(): ParSetup finds the number of processes and the Stata program and
+* makes the job folder; it fills par_dir, par_cap and par_exe of the caller, or
+* leaves par_dir empty after a note (then the replications run in this Stata).
+* ---------------------------------------------------------------------
+program define ParSetup
+    args ask
+    local serial "the replications run in this Stata."
+    local sp_version
+    local sp_cpus 1
+    capture javacall StcoxemPar info, jars(stcoxem.jar)
+    if _rc | "`sp_version'" != "1.0.0" {
+        di as txt "note: parallel() needs Java and the file stcoxem.jar of this version of stcoxem; `serial'"
+        exit
+    }
+    * at most 75% of the logical processors, at least 2 left free
+    local cap = max(1, min(floor(0.75*`sp_cpus'), `sp_cpus' - 2))
+    if "`ask'" != "auto" {
+        if `ask' > `cap' {
+            di as txt "note: parallel(`ask') lowered to `cap' (`sp_cpus' logical processors)."
+        }
+        local cap = min(`cap', `ask')
+    }
+    if `cap' < 2 {
+        if "`ask'" != "1" di as txt "note: too few processors for parallel(); `serial'"
+        exit
+    }
+    * the Stata program: same edition as this one
+    local exe `"$STCOXEM_PAREXE"'
+    if `"`exe'"' == "" {
+        local sd = subinstr(c(sysdir_stata), char(92), "/", .)
+        if substr(`"`sd'"', -1, 1) != "/" local sd `"`sd'/"'
+        if c(MP) local ed "MP"
+        else if c(SE) local ed "SE"
+        else local ed = cond(c(stata_version) >= 17, "BE", "IC")
+        if c(os) == "Windows" {
+            local bit = cond(c(bit) == 64, "-64", "")
+            local exe `"`sd'Stata`ed'`bit'.exe"'
+        }
+        else {
+            local sfx = cond(inlist("`ed'", "IC", "BE"), "", "-" + lower("`ed'"))
+            if c(os) == "MacOSX" local exe `"`sd'Stata`ed'.app/Contents/MacOS/stata`sfx'"'
+            else                 local exe `"`sd'stata`sfx'"'
+        }
+    }
+    capture confirm file `"`exe'"'
+    if _rc {
+        di as txt `"note: parallel(): Stata program `exe' not found; `serial'"'
+        exit
+    }
+    * job folder with a copy of this ado-file for the workers
+    capture quietly findfile stcoxem.ado
+    if _rc {
+        di as txt "note: parallel(): stcoxem.ado not found along the ado-path; `serial'"
+        exit
+    }
+    local src `"`r(fn)'"'
+    local sp_base = subinstr(c(tmpdir), char(92), "/", .)
+    local sp_dir
+    capture javacall StcoxemPar mkjob, jars(stcoxem.jar)
+    if `"`sp_dir'"' != "" capture copy `"`src'"' `"`sp_dir'/stcoxem.ado"'
+    if _rc | `"`sp_dir'"' == "" {
+        di as txt "note: parallel(): no job folder could be made in the temporary folder; `serial'"
+        if `"`sp_dir'"' != "" ParStop `"`sp_dir'"'
+        exit
+    }
+    c_local par_dir `"`sp_dir'"'
+    c_local par_cap `cap'
+    c_local par_exe `"`exe'"'
+end
+
+
+* ParBoot: starts the workers and hands out the replications in order; returns
+* when all are finished or no worker is left. The resample of a replication is
+* drawn here, in order, so the draws are those of a run without parallel().
+* Results stay in the job folder; stcoxem_par_run() reads them.
+* Globals for tests: STCOXEM_PARLIMIT (at most so many replications are handed
+* out), STCOXEM_PARINFO (if not empty: replaced by the scheduler's counts).
+program define ParBoot
+    args sp_dir G sp_reps sp_datamb showprog every sp_cap sp_exe
+    local sp_flag = cond(c(os) != "Windows", "-b", cond(c(stata_version) >= 17, "/e /i", "/e"))
+    local sp_beat 60
+    local sp_limit 0
+    if "$STCOXEM_PARLIMIT" != "" local sp_limit $STCOXEM_PARLIMIT
+    local sp_n 0
+    local sp_msg
+    javacall StcoxemPar start, jars(stcoxem.jar)
+    if `sp_n' == 0 {
+        if `"`sp_msg'"' == "memory" local sp_msg "not enough free memory"
+        if `showprog' di
+        di as txt `"note: parallel(): no worker process started (`sp_msg'); the replications run in this Stata."'
+        exit
+    }
+    local sp_wait 250
+    local sp_drawn 0
+    local done 0
+    while 1 {
+        javacall StcoxemPar poll, jars(stcoxem.jar)
+        forvalues i = 1/`sp_new' {
+            local ++done
+            if `showprog' {
+                di as txt "." _continue
+                if mod(`done', `every') == 0 & `done' != `sp_reps' {
+                    di as txt " " %3.0f 100*`done'/`sp_reps' "%" _continue
+                }
+            }
+        }
+        if `sp_fin' continue, break
+        if `sp_want' > `sp_drawn' {
+            mata: stcoxem_par_draw(st_local("sp_dir"), `G', `sp_drawn' + 1, `sp_want')
+            local sp_drawn `sp_want'
+        }
+    }
+    if "$STCOXEM_PARINFO" != "" global STCOXEM_PARINFO "`sp_stats'"
+    if `done' < `sp_reps' {
+        if `showprog' di
+        di as txt "note: parallel(): " `sp_reps' - `done' " replications not finished by the worker processes; they run in this Stata."
+    }
+end
+
+
+* ParWorker: one worker process (called by the do-file that stcoxem.jar writes)
+program define ParWorker
+    args dir w beat
+    mata: stcoxem_par_worker(st_local("dir"), `w', `beat')
+end
+
+
+* ParStop: stop the workers, delete the job folder
+program define ParStop
+    args sp_dir
+    nobreak {
+        local sp_rc 0
+        capture javacall StcoxemPar stop, jars(stcoxem.jar)
+        if _rc | "`sp_rc'" != "0" {
+            di as txt `"note: temporary folder `sp_dir' could not be deleted."'
+        }
+    }
+end
+
 
 
 * ---------------------------------------------------------------------
@@ -2528,6 +2743,230 @@ void stcoxem_lnu(string scalar xbvar, string scalar sharedvar,
 }
 
 
+// ---------------------------------------------------------------------
+// vce(bootstrap): one replication, and parallel().
+// stcoxem_clusrows(): the records of each shared() group.
+// stcoxem_boot_rep(): fit on the resample draw (a G-vector of group numbers).
+//   Used by the main Stata and by the workers of parallel(), so that both
+//   compute the same. Outputs: beta_r, theta_r, iter_r, converged_r.
+// ---------------------------------------------------------------------
+transmorphic stcoxem_clusrows(real vector gidx, real scalar G)
+{
+    transmorphic A
+    real scalar r
+
+    A = asarray_create("real", 1)
+    for (r=1; r<=G; r++) {
+        asarray(A, r, selectindex(gidx:==r))
+    }
+    return(A)
+}
+
+void stcoxem_boot_rep(real vector draw, transmorphic clus_rows, real scalar G,
+        real vector t0, real vector t, real vector d, real vector wt,
+        real vector strat, real scalar S, real matrix X, real scalar p,
+        real rowvector zbar, real scalar maxiter, real scalar coxiter,
+        real scalar tol, real scalar ltol, real scalar accelmode,
+        real vector beta0, real scalar theta0,
+        beta_r, theta_r, iter_r, converged_r)
+{
+    real scalar slot, ll_r
+    real vector ridx_all, newgid_all, ridx_c
+    real vector H0diff_r, Hi_r, Di_r, offset_r
+    real scalar nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r
+
+    ridx_all   = J(0,1,.)
+    newgid_all = J(0,1,.)
+    for (slot=1; slot<=G; slot++) {
+        ridx_c     = asarray(clus_rows, draw[slot])
+        ridx_all   = ridx_all \ ridx_c
+        newgid_all = newgid_all \ J(rows(ridx_c),1,slot)
+    }
+    stcoxem_em_core(t0[ridx_all], t[ridx_all], d[ridx_all], wt[ridx_all],
+        newgid_all, G, strat[ridx_all], S,
+        (p>0 ? X[ridx_all,.] : J(rows(ridx_all),0,.)), p, zbar, rows(ridx_all),
+        maxiter, coxiter, tol, ltol, accelmode, 0, 0, 0, beta0, theta0,
+        beta_r, theta_r, iter_r, converged_r, H0diff_r, Hi_r, Di_r, ll_r,
+        offset_r, nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r)
+}
+
+// a new file with one matrix (an unfinished one of a lost worker is replaced)
+void stcoxem_par_put(string scalar fn, real matrix M)
+{
+    real scalar fh
+
+    if (fileexists(fn)) unlink(fn)
+    fh = fopen(fn, "w")
+    fputmatrix(fh, M)
+    fclose(fh)
+}
+
+real matrix stcoxem_par_get(string scalar fn)
+{
+    real scalar fh
+    real matrix M
+
+    fh = fopen(fn, "r")
+    M  = fgetmatrix(fh)
+    fclose(fh)
+    return(M)
+}
+
+// the resamples of replications r1..r2, one file each
+void stcoxem_par_draw(string scalar dir, real scalar G, real scalar r1, real scalar r2)
+{
+    real scalar r
+
+    for (r=r1; r<=r2; r++) {
+        stcoxem_par_put(dir + "/task_" + strofreal(r, "%12.0f"), ceil(runiform(G,1):*G))
+    }
+}
+
+// Main Stata: write the data, run the scheduler (ParBoot), collect the
+// results. Returns reps x (5+p): finished, theta, iter, converged, worker,
+// beta'; finished = 0 where the main Stata has to compute the replication.
+real matrix stcoxem_par_run(string scalar dir, real scalar reps,
+        real scalar showprog, real scalar every,
+        real vector t0, real vector t, real vector d, real vector wt,
+        real vector gidx, real scalar G, real vector strat, real scalar S,
+        real matrix X, real scalar p, real rowvector zbar, real scalar maxiter,
+        real scalar coxiter, real scalar tol, real scalar ltol,
+        real scalar accelmode, real scalar usebswarm, real vector beta,
+        real scalar theta)
+{
+    real scalar fh, rc, i, r, mb
+    real matrix R
+    real rowvector one
+    string vector nm
+    real vector val
+    string scalar cmd, q1, q2
+
+    R = J(reps, 5+p, .)
+    R[.,1] = J(reps,1,0)
+
+    fh = fopen(dir + "/data", "w")
+    fputmatrix(fh, (G, S, p, cols(X), cols(zbar), maxiter, coxiter, tol, ltol, accelmode, usebswarm, theta))
+    fputmatrix(fh, (t0, t, d, wt, gidx, strat))
+    if (cols(X) > 0)    fputmatrix(fh, X)
+    if (cols(zbar) > 0) fputmatrix(fh, zbar)
+    if (p > 0)          fputmatrix(fh, beta)
+    fclose(fh)
+    mb = ceil(8*rows(t)*(6 + cols(X))/1048576)
+
+    // commands run by stata() may clear the r() results stored so far
+    nm  = st_dir("r()", "numscalar", "*", 1)
+    val = J(rows(nm),1,.)
+    for (i=1; i<=rows(nm); i++) val[i] = st_numscalar(nm[i])
+
+    q1  = char(96) + char(34)
+    q2  = char(34) + char(39)
+    cmd = "stcoxem _pboot " + q1 + dir + q2 + sprintf(" %12.0f %12.0f %12.0f %g %g ", G, reps, mb, showprog, every) +
+        st_local("par_cap") + " " + q1 + st_local("par_exe") + q2
+    rc  = _stata(cmd)
+    if (rc == 1) exit(1)
+    if (rc) printf("{txt}note: parallel() stopped with error %g; the remaining replications run in this Stata.\n", rc)
+    for (i=1; i<=rows(nm); i++) st_numscalar(nm[i], val[i])
+
+    for (r=1; r<=reps; r++) {
+        if (fileexists(dir + "/ok_" + strofreal(r, "%12.0f"))) {
+            one = stcoxem_par_get(dir + "/res_" + strofreal(r, "%12.0f"))
+            if (cols(one) == 4+p) R[r,.] = (1, one)
+        }
+    }
+    return(R)
+}
+
+// the main Stata's sign of life ("" if it cannot be read now)
+string scalar stcoxem_par_beat(string scalar dir)
+{
+    real scalar fh
+    string matrix s
+
+    fh = _fopen(dir + "/beat", "r")
+    if (fh < 0) return("")
+    s = fget(fh)
+    fclose(fh)
+    if (rows(s) == 0) return("")
+    return(s[1,1])
+}
+
+// One worker process: read the data, then do the orders go_<w>_<n> until the
+// main Stata stops it or shows no sign of life for limit seconds.
+void stcoxem_par_worker(string scalar dir, real scalar w, real scalar limit)
+{
+    real scalar fh, n, r, polls, same, theta_r, iter_r, converged_r
+    real scalar G, S, p, maxiter, coxiter, tol, ltol, accelmode, theta0
+    real rowvector sc, zbar
+    real matrix D, X
+    real vector beta0, beta_r
+    string scalar go, b, last, rs
+    transmorphic clus_rows
+
+    fh   = fopen(dir + "/data", "r")
+    sc   = fgetmatrix(fh)
+    D    = fgetmatrix(fh)
+    X    = J(rows(D),0,.)
+    zbar = J(1,0,.)
+    if (sc[4] > 0) X = fgetmatrix(fh)
+    if (sc[5] > 0) zbar = fgetmatrix(fh)
+    p     = sc[3]
+    beta0 = J(p,1,0)
+    if (p > 0 & sc[11]) beta0 = fgetmatrix(fh)
+    fclose(fh)
+    G = sc[1]
+    S = sc[2]
+    maxiter   = sc[6]
+    coxiter   = sc[7]
+    tol       = sc[8]
+    ltol      = sc[9]
+    accelmode = sc[10]
+    theta0    = (sc[11] ? sc[12] : 0.5)
+    clus_rows = stcoxem_clusrows(D[.,5], G)
+    fh = fopen(dir + "/ready_" + strofreal(w), "w")
+    fclose(fh)
+
+    n     = 1
+    polls = 0
+    same  = 0
+    last  = ""
+    while (same < limit) {
+        go = dir + "/go_" + strofreal(w) + "_" + strofreal(n, "%12.0f")
+        r  = .
+        if (fileexists(go)) {
+            fh = _fopen(go, "r")
+            if (fh >= 0) {
+                r = strtoreal(fget(fh))
+                fclose(fh)
+            }
+        }
+        if (r < .) {
+            rs = strofreal(r, "%12.0f")
+            stcoxem_boot_rep(stcoxem_par_get(dir + "/task_" + rs), clus_rows, G,
+                D[.,1], D[.,2], D[.,3], D[.,4], D[.,6], S, X, p, zbar,
+                maxiter, coxiter, tol, ltol, accelmode, beta0, theta0,
+                beta_r, theta_r, iter_r, converged_r)
+            stcoxem_par_put(dir + "/res_" + rs, (theta_r, iter_r, converged_r, w, (p > 0 ? beta_r' : J(1,0,.))))
+            fh = fopen(dir + "/ok_" + rs, "w")
+            fclose(fh)
+            n++
+            same = 0
+        }
+        else {
+            stata("sleep 50")
+            polls++
+            if (mod(polls, 20) == 0) {
+                b = stcoxem_par_beat(dir)
+                if (b == last | b == "") same++
+                else {
+                    same = 0
+                    last = b
+                }
+            }
+        }
+    }
+}
+
+
 void stcoxem_driver(
         string scalar xvars, string scalar sharedvar, string scalar stratvar,
         string scalar wtvar, string scalar touse, string scalar subjvar,
@@ -2961,15 +3400,13 @@ void stcoxem_driver(
         //      "bootstrap, cluster() idcluster()"). Each replicate calls
         //      stcoxem_em_core silently, cold-started by default (rev 24;
         //      bswarmstart opts into a warm start). ----
-        real scalar rep, slot, nboot_used, theta_r, iter_r, converged_r, ll_r
+        real scalar rep, nboot_used, theta_r, iter_r, converged_r, n_par
         real scalar theta_bar
-        real vector draw, ridx_all, newgid_all, ridx_c
-        real vector bs_t0, bs_t, bs_d, bs_wt, bs_strat, bs_gidx
-        real matrix bs_X
-        real vector beta_r, H0diff_r, Hi_r, Di_r, offset_r
+        string scalar rng0
+        real matrix par
+        real vector draw, beta_r
         real vector theta_reps, beta_bar_row
         real matrix beta_reps, beta_centered
-        real scalar nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r
         real scalar showprog, prog_every
         real scalar n_maxiter, n_badtheta, n_badbeta, sum_iter
         real vector theta_all, iter_all, outcome_all
@@ -2977,11 +3414,6 @@ void stcoxem_driver(
         transmorphic clus_rows
 
         if (bsseed >= 0) rseed(bsseed)
-
-        clus_rows = asarray_create("real", 1)
-        for (r=1; r<=G; r++) {
-            asarray(clus_rows, r, selectindex(gidx:==r))
-        }
 
         theta_reps = J(reps,1,.)
         beta_reps  = J(reps, (p>0 ? p : 1), .)
@@ -3001,30 +3433,39 @@ void stcoxem_driver(
         prog_every = max((1, floor(reps/10)))
         if (showprog) printf("  Bootstrap replications (%g): ", reps)
 
+        // parallel(): the worker processes run first, on the same draws; then
+        // the generator goes back, and the loop below draws again and computes
+        // only what they left. par: (finished, theta, iter, converged, worker, beta)
+        par = J(reps, 1, 0)
+        if (st_local("par_dir") != "") {
+            rng0 = rngstate()
+            par = stcoxem_par_run(st_local("par_dir"), reps, showprog, prog_every,
+                t0, t, d, wt, gidx, G, strat, S, X, p, zbar, maxiter, coxiter,
+                tol, ltol, accelmode, usebswarm, beta, theta)
+            rngstate(rng0)
+        }
+        n_par = sum(par[.,1])
+        if (n_par < reps) {
+            clus_rows = stcoxem_clusrows(gidx, G)
+            if (st_local("bs_procs") != "0") stata("quietly set processors 1")
+        }
+
         for (rep=1; rep<=reps; rep++) {
             draw = ceil(runiform(G,1):*G)
 
-            ridx_all   = J(0,1,.)
-            newgid_all = J(0,1,.)
-            for (slot=1; slot<=G; slot++) {
-                ridx_c     = asarray(clus_rows, draw[slot])
-                ridx_all   = ridx_all \ ridx_c
-                newgid_all = newgid_all \ J(rows(ridx_c),1,slot)
+            if (par[rep,1] == 1) {
+                // finished by a worker process
+                theta_r     = par[rep,2]
+                iter_r      = par[rep,3]
+                converged_r = par[rep,4]
+                beta_r      = (p>0 ? par[|rep,6 \ rep,5+p|]' : J(0,1,.))
             }
-
-            bs_t0    = t0[ridx_all]
-            bs_t     = t[ridx_all]
-            bs_d     = d[ridx_all]
-            bs_wt    = wt[ridx_all]
-            bs_strat = strat[ridx_all]
-            bs_gidx  = newgid_all
-            bs_X     = (p>0 ? X[ridx_all,.] : J(rows(ridx_all),0,.))
-
-            stcoxem_em_core(bs_t0, bs_t, bs_d, bs_wt, bs_gidx, G, bs_strat, S,
-                bs_X, p, zbar, rows(ridx_all), maxiter, coxiter, tol, ltol, accelmode, 0, 0, 0,
-                (usebswarm ? beta : J(p,1,0)), (usebswarm ? theta : 0.5),
-                beta_r, theta_r, iter_r, converged_r, H0diff_r, Hi_r, Di_r, ll_r,
-                offset_r, nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r)
+            else {
+                stcoxem_boot_rep(draw, clus_rows, G, t0, t, d, wt, strat, S, X, p, zbar,
+                    maxiter, coxiter, tol, ltol, accelmode,
+                    (usebswarm ? beta : J(p,1,0)), (usebswarm ? theta : 0.5),
+                    beta_r, theta_r, iter_r, converged_r)
+            }
 
             sum_iter = sum_iter + iter_r
             theta_all[rep] = theta_r
@@ -3049,14 +3490,17 @@ void stcoxem_driver(
                 outcome_all[rep] = 1
             };
 
-            if (showprog) {
+            if (showprog & par[rep,1] != 1) {
                 // displayflush() so dots appear one at a time
                 printf(".")
-                if (mod(rep,prog_every)==0 & rep!=reps) printf(" %3.0f%%", 100*rep/reps)
+                if (n_par==0 & mod(rep,prog_every)==0 & rep!=reps) printf(" %3.0f%%", 100*rep/reps)
                 displayflush()
             }
         }
         if (showprog) printf(" 100%%\n")
+        if (n_par < reps & st_local("bs_procs") != "0") {
+            stata("quietly set processors " + st_local("bs_procs"))
+        }
 
         real scalar avg_iter
         avg_iter = sum_iter / reps
@@ -3092,6 +3536,9 @@ void stcoxem_driver(
         st_numscalar("r(boot_reps_badtheta)", n_badtheta)
         st_numscalar("r(boot_reps_badbeta)", n_badbeta)
         st_numscalar("r(boot_avg_iter)", avg_iter)
+        st_numscalar("r(boot_reps_parallel)", n_par)
+        st_numscalar("r(boot_workers)", 0)
+        if (n_par > 0) st_numscalar("r(boot_workers)", rows(uniqrows(select(par[.,5], par[.,1]))))
         st_matrix("boot_theta_all", theta_all)
         st_matrix("boot_iter_all", iter_all)
         st_matrix("boot_outcome_all", outcome_all)

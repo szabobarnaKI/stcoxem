@@ -1,6 +1,6 @@
 # stcoxem
 
-**Version 1.1.1** (20 December 2026)  
+**Version 1.2.0** (22 December 2026)  
 Author: Barna Szabo-Soderberg, Karolinska Institutet
 
 `stcoxem` fits the Cox proportional hazards model with a shared gamma frailty,
@@ -14,6 +14,9 @@ feedback about tests on earlier versions is appreciated.
   `vce(none)` (fastest, point estimates only), and pweights (set with `stset`).
 * Time-varying coefficients with `tvc()` and `texp()`, as in `stcox`, without
   splitting the data.
+* Bootstrap replications in several Stata processes at once with `parallel()`
+  (Windows; on Linux and Mac with `forceparallel`, untested). Results are the
+  same as without it. Short bootstraps gain little.
 * Standard error of theta from the profile likelihood (default), and an
   optional profile-likelihood confidence interval (`plci`).
 * Results are stored as `stcox, shared()` stores them, so `predict`, `estat`,
@@ -52,6 +55,7 @@ See `help stcoxem` and `help stcoxem postestimation`.
 |---|---|
 | `stcoxem.ado` | the command (with its Mata code) |
 | `stcoxem_p.ado` | `predict` after fits with pweights or `tvc()` |
+| `stcoxem.jar` | used by `parallel()` |
 | `stcoxem.sthlp` | help |
 | `stcoxem_postestimation.sthlp` | help for postestimation |
 

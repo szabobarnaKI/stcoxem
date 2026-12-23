@@ -1,4 +1,4 @@
-* stcoxem_cert.do -- certification script for stcoxem 1.1.1
+* stcoxem_cert.do -- certification script for stcoxem 1.2.0
 * 1.0.1: c12-c20, the items of revision_backlog.md (B numbers); SUMMARY block
 * rev 55: Aitken probe removed from c0; c11 asserts that accelerate(aitken),
 *   squarem and none converge to the same theta on simulated and registry data.
@@ -13,6 +13,7 @@
 *
 * Before running, put in $TDIR (from claude_communication ado/stcoxem/):
 *   stcoxem.ado  stcoxem_p.ado  stcoxem.sthlp  stcoxem_postestimation.sthlp
+*   stcoxem.jar  stcoxem.pkg  stata.toc
 *
 *   c1 e() layout, version, help files present
 *   c2 estimates vs stcox, shared(): b, theta, ll, ll_c, chi2_c, se_theta, V
@@ -36,6 +37,8 @@
 *      (b by name, theta, ll, se_theta, oim SE, xb, effects == ln ufrailty())
 *      c21 default texp   c22 variable in both lists, ln(_t)
 *      c23 factor variable in tvc(), step texp   c24 delayed entry
+*   c25 parallel() == the bootstrap without it   c26 its rules, notes, help
+*   c27 net install into a temporary PLUS folder; parallel() from that copy
 
 version 16
 clear all
@@ -175,7 +178,7 @@ program define c1
     local f `"`r(fn)'"'
     mata: l_ = cat(st_local("f")); st_local("v1", l_[1])
     di as txt "  first line: `v1'"
-    check "a: version 1.1.1 loaded" strpos(`"`v1'"', "version 1.1.1") > 0
+    check "a: version 1.2.0 loaded" strpos(`"`v1'"', "version 1.2.0") > 0
     findfile stcoxem_p.ado
     findfile stcoxem.sthlp
     findfile stcoxem_postestimation.sthlp
@@ -1146,8 +1149,153 @@ program define c24
     tvcfit "c24" "x1 x2 i.x3" "x2" "ln(_t)" "forceshared"
 end
 
+* ======================= parallel() =====================================
+* parcmp "label" model...: the fit with parallel(auto) equals the one without
+* (same bsseed): b, V, theta, its SE, every replication, the random-number state
+capture program drop parcmp
+program define parcmp
+    gettoken lbl 0 : 0
+    local fp = cond(c(os) == "Windows", "", "forceparallel")
+    local p0 = c(processors)
+    quietly stcoxem `0' vce(bootstrap) bsseed(12345)
+    local rng `"`c(rngstate)'"'
+    tempname b V bt it oc bb V2 bt2 it2 oc2 bb2
+    matrix `b' = e(b)
+    matrix `V' = e(V)
+    matrix `bb' = e(boot_beta_all)
+    matrix `bt' = e(boot_theta_all)
+    matrix `it' = e(boot_iter_all)
+    matrix `oc' = e(boot_outcome_all)
+    local th = e(theta)
+    local se = e(se_theta)
+    local ll = e(ll)
+    check "`lbl'a: no parallel results without parallel()" missing(e(boot_reps_parallel)) & missing(e(boot_workers))
+    stcoxem `0' vce(bootstrap) bsseed(12345) parallel(auto) `fp'
+    di as txt "  (info) " e(boot_reps_parallel) " of " e(boot_reps) " replications by " e(boot_workers) " processes"
+    check "`lbl'b: every replication by the processes" e(boot_reps_parallel) == e(boot_reps) & e(boot_workers) >= 1
+    check "`lbl'c: random-number state" `"`c(rngstate)'"' == `"`rng'"'
+    check "`lbl'd: processors setting" c(processors) == `p0'
+    tempname b2
+    matrix `b2' = e(b)
+    matrix `V2' = e(V)
+    cmpm `b2' `b' 1e-12 "`lbl'e: b"
+    cmpm `V2' `V' 1e-12 "`lbl'f: V"
+    matrix `bb2' = e(boot_beta_all)
+    matrix `bt2' = e(boot_theta_all)
+    matrix `it2' = e(boot_iter_all)
+    matrix `oc2' = e(boot_outcome_all)
+    cmpm `bb2' `bb' 1e-12 "`lbl'g: b of each replication"
+    cmpm `bt2' `bt' 1e-12 "`lbl'h: theta of each replication"
+    cmpm `it2' `it' 1e-12 "`lbl'i: iterations of each replication"
+    cmpm `oc2' `oc' 1e-12 "`lbl'j: outcome of each replication"
+    cmps e(theta) `th' 1e-12 "`lbl'k: theta"
+    cmps e(se_theta) `se' 1e-12 "`lbl'l: se_theta"
+    cmps e(ll) `ll' 1e-12 "`lbl'm: ll"
+end
+
+* C25: parallel() gives the results of the bootstrap without it
+capture program drop c25
+program define c25
+    simdata late
+    quietly gen byte st = mod(gid, 2)
+    quietly stset y [pweight=w], failure(d) id(id) time0(t0)
+    parcmp "c25 weights, strata: " x1 x2 i.x3, shared(gid) strata(st) forceshared nolog reps(6) maxiter(5000)
+    simdata
+    parcmp "c25 tvc: " x1 i.x3, shared(gid) nolog reps(4) tvc(x2) texp(ln(_t)) maxiter(5000)
+end
+
+* C26: option rules, notes, no job folder left, help
+capture program drop c26
+program define c26
+    simdata
+    local tmp `"`c(tmpdir)'"'
+    local d0 : dir `"`tmp'"' dirs "stcoxem_par_*"
+    local fp = cond(c(os) == "Windows", "", "forceparallel")
+    local bs vce(bootstrap) reps(3) bsseed(1)
+    rcis "a: parallel(0)" 198 stcoxem x1, shared(gid) nolog `bs' parallel(0)
+    rcis "b: parallel(many)" 198 stcoxem x1, shared(gid) nolog `bs' parallel(many)
+    logtxt stcoxem x1, shared(gid) nolog vce(none) parallel(2)
+    has "c: ignored without the bootstrap" "parallel() is used only with vce(bootstrap); option ignored."
+    logtxt stcoxem x1, shared(gid) nolog `bs' maxiter(5000) parallel(2) `fp'
+    hasnot "d: no note" "note: parallel()"
+    check "d: at most two processes" inrange(e(boot_workers), 1, 2) & e(boot_reps_parallel) == 3
+    if c(os) != "Windows" {
+        logtxt stcoxem x1, shared(gid) nolog `bs' maxiter(5000) parallel(2)
+        has "e: ignored on Linux and Mac" "ignored on this operating system"
+        check "e: no parallel results" missing(e(boot_reps_parallel))
+    }
+    capture noisily stcoxem x1, shared(gid) nolog `bs' maxiter(1) parallel(2) `fp'
+    local rc = _rc
+    check "f: no replication converged: 498" `rc' == 498
+    local d1 : dir `"`tmp'"' dirs "stcoxem_par_*"
+    check "g: no job folder left" `"`: list d1 - d0'"' == ""
+    quietly findfile stcoxem.sthlp
+    local f `"`r(fn)'"'
+    mata: st_numscalar("u_n", any(strpos(cat(st_local("f")), "{opt par:allel(auto|#)}")) & any(strpos(cat(st_local("f")), "{opt forcep:arallel}")))
+    check "h: the help file has both options" scalar(u_n) == 1
+end
+
+* C27: net install as a user does it, into a temporary PLUS folder, and
+* parallel() from the installed files. $TDIR is off the ado-path meanwhile and the
+* working directory is an empty folder, so no other copy can be found.
+capture program drop c27
+program define c27
+    local fp = cond(c(os) == "Windows", "", "forceparallel")
+    foreach f in stcoxem.pkg stata.toc stcoxem.jar {
+        confirm file "$TDIR/`f'"
+    }
+    local here `"`c(pwd)'"'
+    local plus0 : sysdir PLUS
+    tempfile base
+    local base = subinstr(`"`base'"', char(92), "/", .)
+    local base = regexr(`"`base'"', "[.]tmp$", "") + "_stcoxem_inst"
+    mkdir `"`base'"'
+    mkdir `"`base'/plus"'
+    mkdir `"`base'/work"'
+    simdata
+    quietly save `"`base'/sim.dta"'
+    discard
+    capture noisily {
+        quietly adopath - "$TDIR"
+        quietly cd `"`base'/work"'
+        sysdir set PLUS `"`base'/plus/"'
+        net set ado `"`base'/plus"'
+        net install stcoxem, from("$TDIR") replace
+        foreach f in stcoxem.ado stcoxem_p.ado stcoxem.sthlp stcoxem_postestimation.sthlp stcoxem.jar {
+            findfile `f'
+            local p = lower(subinstr(`"`r(fn)'"', char(92), "/", .))
+            local q = lower(`"`base'/plus"')
+            check "a: `f' is the installed copy" strpos(`"`p'"', `"`q'"') == 1
+        }
+        use `"`base'/sim.dta"', clear
+        stcoxem x1 x2, shared(gid) nolog vce(bootstrap) reps(3) bsseed(1) maxiter(5000) parallel(2) `fp'
+        check "b: parallel() from the installed copy" e(boot_reps_parallel) == 3
+    }
+    local rc = _rc
+    * back to the files of $TDIR; discard frees the installed jar
+    discard
+    capture noisily ado uninstall stcoxem, from(`"`base'/plus"')
+    local urc = _rc
+    sysdir set PLUS `"`plus0'"'
+    net set ado PLUS
+    quietly cd `"`here'"'
+    quietly adopath ++ "$TDIR"
+    foreach f in sim.dta plus/stata.trk plus/backup.trk {
+        capture erase `"`base'/`f'"'
+    }
+    foreach d in plus/s plus/jar plus work "" {
+        capture rmdir `"`base'/`d'"'
+    }
+    if `rc' exit `rc'
+    check "c: uninstalled" `urc' == 0
+    quietly findfile stcoxem.ado
+    local p = lower(subinstr(`"`r(fn)'"', char(92), "/", .))
+    local q = lower(subinstr("$TDIR", char(92), "/", .))
+    check "d: the files of TDIR are found again" strpos(`"`p'"', `"`q'"') == 1
+end
+
 * ======================= run ============================================
-local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24", "$TONLY")
+local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27", "$TONLY")
 foreach k of local tl {
     runtest c`k'
 }
@@ -1157,14 +1305,14 @@ if "$FAILED" != "" {
     di as err _n "FAILED: $FAILED"
     local rc 9
 }
-else di as res _n "STCOXEM 1.1.1 CERTIFICATION PASSED"
+else di as res _n "STCOXEM 1.2.0 CERTIFICATION PASSED"
 di as txt _n "<<<SUMMARY stcoxem_cert"
 di "Stata " c(stata_version) " " c(os) " " c(current_date) " " c(current_time)
 di "run: $C_DONE"
 di "failed: " cond("$FAILED" == "", "none", "$FAILED")
 di "SUMMARY>>>"
 log close tlog
-capture noisily ghlog using "`logf'", repo(szabobarnaKI/claude_communication) path(logs/stcoxem/)
+capture noisily ghlog using "`logf'", repo(szabobarnaKI/claude_communication) path(logs/stcoxem/) rc(`rc')
 foreach f of global PNGS {
     capture noisily ghlog using "$TDIR/`f'", repo(szabobarnaKI/claude_communication) path(logs/stcoxem/)
 }

@@ -1,4 +1,4 @@
-* stcoxem_cert.do -- certification script for stcoxem 1.2.0
+* stcoxem_cert.do -- certification script for stcoxem 1.2.1
 * 1.0.1: c12-c20, the items of revision_backlog.md (B numbers); SUMMARY block
 * rev 55: Aitken probe removed from c0; c11 asserts that accelerate(aitken),
 *   squarem and none converge to the same theta on simulated and registry data.
@@ -39,6 +39,8 @@
 *      c23 factor variable in tvc(), step texp   c24 delayed entry
 *   c25 parallel() == the bootstrap without it   c26 its rules, notes, help
 *   c27 net install into a temporary PLUS folder; parallel() from that copy
+*   c28 plse and plci against an independent reference (B8), e(mem_est) (B11), resamples (B23), no SE of theta when
+*      the maximum is at theta = 0 (B24)
 
 version 16
 clear all
@@ -178,7 +180,7 @@ program define c1
     local f `"`r(fn)'"'
     mata: l_ = cat(st_local("f")); st_local("v1", l_[1])
     di as txt "  first line: `v1'"
-    check "a: version 1.2.0 loaded" strpos(`"`v1'"', "version 1.2.0") > 0
+    check "a: version 1.2.1 loaded" strpos(`"`v1'"', "version 1.2.1") > 0
     findfile stcoxem_p.ado
     findfile stcoxem.sthlp
     findfile stcoxem_postestimation.sthlp
@@ -1294,8 +1296,99 @@ program define c27
     check "d: the files of TDIR are found again" strpos(`"`p'"', `"`q'"') == 1
 end
 
+* C28 (B8, B11, B23, B24). Data and expected values: ref/profile_ref.py in claude_communication, which maximises the
+* marginal likelihood directly. Each row of D: gid y d x z. certd5: 8 groups, theta 1.56; certd6: maximum at theta = 0.
+capture program drop certd5
+program define certd5
+    clear
+    local D ""
+    local D `D' 1 33 0 -2.55 1  1 3 1 1.35 0  1 40 0 0.55 1  1 4 1 0.38 1  1 5 1 1.80 0  1 6 0 -0.82 0
+    local D `D' 2 7 1 -0.86 0  2 22 1 0.21 1  2 3 1 -0.53 0  2 35 1 0.04 1  2 6 1 -0.12 1  2 39 0 0.70 1
+    local D `D' 3 21 0 -1.52 1  3 28 1 0.29 0  3 48 0 1.45 1  3 39 1 0.43 0  3 10 0 -0.06 1  3 40 0 0.55 1
+    local D `D' 4 23 0 -0.66 0  4 48 0 0.28 1  4 5 0 0.19 0  4 46 0 1.42 0  4 6 0 0.15 1  4 23 0 0.32 1
+    local D `D' 5 6 0 -1.73 1  5 34 0 -0.80 1  5 43 0 -0.51 1  5 11 0 -0.67 0  5 46 0 0.83 1  5 39 0 0.40 0
+    local D `D' 6 1 1 0.56 1  6 7 1 0.13 0  6 1 0 0.15 1  6 1 1 0.14 1  6 5 1 -0.12 1  6 17 1 -0.31 1
+    local D `D' 7 26 0 -1.43 0  7 3 0 -2.16 0  7 37 0 0.18 0  7 3 1 1.35 0  7 11 1 0.71 1  7 15 0 0.09 1
+    local D `D' 8 3 1 1.04 0  8 8 1 1.27 1  8 7 1 1.04 0  8 8 1 1.03 0  8 10 1 0.10 1  8 17 1 0.86 1
+    mata: st_matrix("u_D", colshape(strtoreal(tokens(st_local("D"))), 5))
+    quietly svmat double u_D
+    matrix drop u_D
+    rename (u_D1 u_D2 u_D3 u_D4 u_D5) (gid y d x z)
+    assert _N == 48
+    quietly stset y, failure(d)
+end
+capture program drop certd6
+program define certd6
+    clear
+    local D ""
+    local D `D' 1 15 0 0.82 1  1 8 1 0.45 0  2 16 0 0.29 0  2 7 0 -0.16 1  2 24 1 -0.29 1  3 22 1 1.29 0
+    local D `D' 4 6 1 -0.17 1  4 38 0 -0.12 1  5 23 0 0.65 1  5 29 0 0.17 0  6 25 1 -0.07 0  6 33 0 0.04 1
+    local D `D' 6 9 1 0.32 1  7 23 0 -1.07 0  7 10 1 -0.31 1  8 31 0 -1.11 1  9 12 1 -1.65 1  9 3 1 -0.81 0
+    local D `D' 9 16 1 -0.35 0  9 8 1 0.78 0  10 4 1 0.88 0  10 10 1 0.45 0  10 6 0 -0.09 1  10 32 0 -0.14 1
+    local D `D' 11 17 0 0.86 0  12 13 0 0.38 1  12 34 0 -0.69 1  13 8 1 0.01 1  13 9 1 0.67 0  13 2 1 0.62 1
+    local D `D' 13 27 1 0.59 1  14 21 1 0.53 0  15 4 0 -0.32 0  15 5 1 -1.09 1  15 26 0 0.51 1  16 15 0 0.28 0
+    local D `D' 16 10 0 -1.06 1  16 19 0 -0.39 1  17 15 0 -0.00 0  17 4 1 0.23 0  17 12 1 0.21 1  17 1 1 0.11 0
+    local D `D' 18 22 0 0.83 1  18 1 1 1.32 0  18 5 1 2.87 0  18 2 0 0.09 1  19 5 1 0.96 1  20 16 1 1.11 1
+    local D `D' 20 7 1 1.83 0  21 26 0 -0.02 1  21 2 0 -0.30 0  22 8 0 -0.56 0  22 2 1 -0.21 1  22 3 0 0.75 1
+    local D `D' 22 22 0 -0.53 1  23 8 1 0.36 0  23 5 1 0.42 1  23 13 0 -0.70 0  23 32 0 0.20 1  24 33 0 -1.54 1
+    local D `D' 24 1 1 -0.34 1  24 23 1 0.68 1  24 3 0 0.45 1  25 7 0 -1.03 0  25 21 0 -0.05 1  26 6 0 -0.63 0
+    local D `D' 27 30 0 -0.73 1  28 9 1 0.63 0  29 2 1 -0.91 1  30 17 0 -1.39 0  30 8 1 0.14 1  30 21 0 -0.78 0
+    local D `D' 31 6 1 -0.16 0  31 18 1 -0.29 0  31 4 0 0.95 0  31 9 1 -0.81 1  32 3 1 -0.04 1  32 7 1 -0.64 1
+    local D `D' 32 13 1 -1.04 0  33 14 1 1.14 1  33 3 1 0.64 0  34 26 0 -2.28 0  34 19 1 -1.31 0  34 8 1 0.07 1
+    local D `D' 34 2 0 -0.01 0  35 45 0 -0.34 0  35 22 0 -0.49 1  35 10 0 -0.05 1  36 6 0 -1.22 0
+    local D `D' 36 18 0 -1.68 0  36 11 1 -1.20 0  36 5 0 0.12 0  37 20 0 -0.18 1  38 14 0 -0.75 0
+    local D `D' 38 20 1 -0.26 0  39 27 0 -0.87 1  39 9 0 -0.48 1  39 1 1 0.94 1  39 3 0 -2.28 0  40 29 1 -1.18 1
+    local D `D' 40 5 1 0.90 0  41 13 1 0.62 1  41 16 1 -0.61 0  41 7 0 -0.51 1  42 1 1 -0.67 0  42 42 0 -1.13 1
+    local D `D' 42 8 0 1.38 1  43 36 1 0.88 1  43 19 0 0.04 1  44 13 1 0.20 0  44 12 1 1.77 0  44 39 0 -0.42 1
+    local D `D' 44 5 0 -0.20 0  45 8 1 -1.52 0  45 1 0 0.29 1  46 14 1 0.51 1  46 37 1 -0.09 1  47 33 0 -1.18 1
+    local D `D' 48 2 1 0.17 1  48 10 1 -0.44 1  48 3 1 2.18 1  48 22 1 1.11 1  49 23 0 -1.31 1  49 24 1 -0.83 1
+    local D `D' 49 20 1 0.74 0  49 35 0 -1.59 1  50 47 0 0.06 1  50 31 1 -1.30 1  50 13 1 0.27 0  50 10 1 1.20 0
+    local D `D' 51 2 1 0.75 0  51 11 0 -1.09 0  51 4 0 -0.56 1  52 7 0 1.31 0  53 17 1 -0.73 1  53 12 0 -0.53 0
+    local D `D' 53 14 1 1.06 1  54 27 1 0.40 1  54 14 0 -1.81 0  54 3 1 0.69 1  55 3 1 0.85 0  55 3 1 0.09 1
+    local D `D' 55 15 1 -1.43 1  55 10 1 1.26 0  56 37 1 0.71 0  56 1 1 1.86 0  56 1 0 -0.51 0  56 10 0 -1.41 0
+    local D `D' 57 2 1 0.72 0  57 15 1 -0.30 1  57 7 1 -0.32 1  58 15 0 -0.33 0  58 3 1 0.95 1  59 7 1 0.14 0
+    local D `D' 59 12 0 1.11 1  59 18 1 -1.62 0  59 22 1 -0.60 0  60 17 1 -0.57 1  60 7 0 -2.17 1
+    local D `D' 60 23 1 -0.75 1  60 41 0 0.11 1
+    mata: st_matrix("u_D", colshape(strtoreal(tokens(st_local("D"))), 5))
+    quietly svmat double u_D
+    matrix drop u_D
+    rename (u_D1 u_D2 u_D3 u_D4 u_D5) (gid y d x z)
+    assert _N == 161
+    quietly stset y, failure(d)
+end
+
+capture program drop c28
+program define c28
+    certd5
+    local N = _N
+    quietly stcoxem x z, shared(gid) nolog plci
+    cmps e(theta) 1.56127577644 1e-5 "a: theta"
+    cmps e(se_theta) 1.03336612664 1e-5 "a: se_theta (plse)"
+    cmps e(theta_pl_lower) 0.358842901311 3e-5 "a: 95% lower limit"
+    cmps e(theta_pl_upper) 5.71541895504 3e-5 "a: 95% upper limit"
+    cmps e(mem_est) "(8*`N'*(2+6) + 8*3*`N'*2)/1024^2" 1e-12 "b: e(mem_est), oim"
+    quietly stcoxem x z, shared(gid) nolog plci level(90)
+    cmps e(theta_pl_lower) 0.475137866396 3e-5 "a: 90% lower limit"
+    cmps e(theta_pl_upper) 4.61536306605 3e-5 "a: 90% upper limit"
+    quietly stcoxem x z, shared(gid) nolog vce(bootstrap) reps(3) bsseed(1)
+    cmps e(mem_est) "(8*`N'*(2+6) + 8*3*2)/1024^2" 1e-12 "b: e(mem_est), bootstrap"
+    * resample of groups 3 1 3 from records in the order of groups 2 1 3 1 3 3
+    matafromado
+    mata: stcoxem_clusrows((2\1\3\1\3\3), u_o=., u_i=.)
+    mata: stcoxem_resample((3\1\3), u_o, u_i, 3, u_r=., u_g=.)
+    mata: st_numscalar("u_ok", u_r == (3\5\6\2\4\3\5\6) & u_g == (1\1\1\2\2\3\3\3))
+    check "c: resample" scalar(u_ok) == 1
+    matafromado drop
+    certd6
+    logtxt stcoxem x z, shared(gid) nolog plci
+    check "d: no SE of theta" missing(e(se_theta)) & "`e(se_theta_source)'" == "none (log likelihood rises toward theta=0)"
+    has "d: note" "No standard error of theta"
+    check "d: the interval reaches 0" reldif(e(theta_pl_lower), 1e-6) < 1e-9
+    cmps e(theta_pl_upper) 0.26735422678 0.02 "d: 95% upper limit"
+end
+
 * ======================= run ============================================
-local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27", "$TONLY")
+local tl = cond("$TONLY" == "", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28", "$TONLY")
 foreach k of local tl {
     runtest c`k'
 }
@@ -1305,7 +1398,7 @@ if "$FAILED" != "" {
     di as err _n "FAILED: $FAILED"
     local rc 9
 }
-else di as res _n "STCOXEM 1.2.0 CERTIFICATION PASSED"
+else di as res _n "STCOXEM 1.2.1 CERTIFICATION PASSED"
 di as txt _n "<<<SUMMARY stcoxem_cert"
 di "Stata " c(stata_version) " " c(os) " " c(current_date) " " c(current_time)
 di "run: $C_DONE"

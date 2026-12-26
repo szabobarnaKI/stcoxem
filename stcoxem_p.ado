@@ -1,4 +1,4 @@
-*! version 1.2.0  22dec2026  Barna Szabo-Soderberg
+*! version 1.2.1  26dec2026  Barna Szabo-Soderberg
 * stcoxem_p.ado -- predict after stcoxem (weighted fits and fits with tvc())
 *
 * Set as e(predict) by stcoxem for pweighted fits and fits with tvc()

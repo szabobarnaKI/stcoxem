@@ -1,4 +1,4 @@
-*! version 1.2.0  22dec2026  Barna Szabo-Soderberg
+*! version 1.2.1  26dec2026  Barna Szabo-Soderberg
 
 * Cox model with shared gamma frailty, fit by the EM algorithm of Klein (1992).
 * https://github.com/szabobarnaKI/stcoxem
@@ -513,7 +513,7 @@ program define Estimate, eclass
 
     * ---- copy r() at once: later commands overwrite it ----
     local rlist theta ll N_orig N_subj N_clust N_clust_vce H0mean iter converged ///
-        mem_est_mb se_theta se_theta_profile theta_profile_nonconv se_theta_naive ///
+        mem_est_mb se_theta se_theta_profile theta_profile_nonconv theta_rise se_theta_naive ///
         schur_term theta_pl_lower theta_pl_upper theta_pl_nonconv aitken_theta_att ///
         aitken_theta_acc aitken_beta_att aitken_beta_acc squarem_att squarem_acc ///
         boot_reps boot_reps_used boot_reps_maxiter boot_reps_badtheta ///
@@ -709,8 +709,10 @@ program define Estimate, eclass
     ereturn scalar g_max = `g_max'
 
     * -- theta and its SE: under vce(bootstrap) the bootstrap SE (rev 49);
-    *    otherwise plse's profile SE when it ran and converged, else the
-    *    analytic Louis value (oim/robust/cluster)
+    *    otherwise plse's profile SE when it ran and converged; missing when
+    *    the fit stopped where ll still rises toward theta = 0 (no maximum
+    *    there, so no curvature gives an SE); else the analytic Louis value
+    *    (oim/robust/cluster)
     ereturn scalar theta = `R_theta'
     if `vcemode' == 3 {
         ereturn scalar se_theta = `R_se_theta'
@@ -722,6 +724,10 @@ program define Estimate, eclass
         if `doplse' & !missing(`R_se_theta_profile') {
             ereturn scalar se_theta = `R_se_theta_profile'
             ereturn local  se_theta_source "plse"
+        }
+        else if `doplse' & `R_theta_rise' == 1 {
+            ereturn scalar se_theta = .
+            ereturn local  se_theta_source "none (log likelihood rises toward theta=0)"
         }
         else {
             ereturn scalar se_theta = `R_se_theta'
@@ -1388,6 +1394,10 @@ program define Footer
         di as txt "Note: Standard error of theta from the observed information" ///
             " (Louis);"
         di as txt "      it is known to be too small, see help stcoxem."
+    }
+    else if substr("`src'", 1, 4) == "none" {
+        di as txt "Note: No standard error of theta: the log likelihood still rises toward theta=0;"
+        di as txt "      option plci gives a confidence interval for theta."
     }
     else if substr("`src'", 1, 9) == "bootstrap" {
         di as txt "Note: Standard error of theta from the bootstrap."
@@ -2745,24 +2755,40 @@ void stcoxem_lnu(string scalar xbvar, string scalar sharedvar,
 
 // ---------------------------------------------------------------------
 // vce(bootstrap): one replication, and parallel().
-// stcoxem_clusrows(): the records of each shared() group.
+// stcoxem_clusrows(): record numbers ordered by group, then by position
+//   (ord), and the first and last place of each group in ord (info).
+// stcoxem_resample(): the records of the drawn groups, slot by slot, and
+//   their new group numbers 1..G.
 // stcoxem_boot_rep(): fit on the resample draw (a G-vector of group numbers).
 //   Used by the main Stata and by the workers of parallel(), so that both
 //   compute the same. Outputs: beta_r, theta_r, iter_r, converged_r.
 // ---------------------------------------------------------------------
-transmorphic stcoxem_clusrows(real vector gidx, real scalar G)
+void stcoxem_clusrows(real vector gidx, ord, info)
 {
-    transmorphic A
-    real scalar r
-
-    A = asarray_create("real", 1)
-    for (r=1; r<=G; r++) {
-        asarray(A, r, selectindex(gidx:==r))
-    }
-    return(A)
+    ord  = order((gidx, (1::rows(gidx))), (1,2))
+    info = panelsetup(gidx[ord], 1)
 }
 
-void stcoxem_boot_rep(real vector draw, transmorphic clus_rows, real scalar G,
+void stcoxem_resample(real vector draw, real vector ord, real matrix info,
+        real scalar G, ridx_all, newgid_all)
+{
+    real scalar slot, a, n, pos
+    real vector len
+
+    len        = info[draw,2] - info[draw,1] :+ 1
+    ridx_all   = J(sum(len),1,.)
+    newgid_all = J(rows(ridx_all),1,.)
+    pos = 1
+    for (slot=1; slot<=G; slot++) {
+        a = info[draw[slot],1]
+        n = len[slot]
+        ridx_all[|pos \ pos+n-1|]   = ord[|a \ a+n-1|]
+        newgid_all[|pos \ pos+n-1|] = J(n,1,slot)
+        pos = pos + n
+    }
+}
+
+void stcoxem_boot_rep(real vector draw, real vector ord, real matrix info, real scalar G,
         real vector t0, real vector t, real vector d, real vector wt,
         real vector strat, real scalar S, real matrix X, real scalar p,
         real rowvector zbar, real scalar maxiter, real scalar coxiter,
@@ -2770,18 +2796,12 @@ void stcoxem_boot_rep(real vector draw, transmorphic clus_rows, real scalar G,
         real vector beta0, real scalar theta0,
         beta_r, theta_r, iter_r, converged_r)
 {
-    real scalar slot, ll_r
-    real vector ridx_all, newgid_all, ridx_c
+    real scalar ll_r
+    real vector ridx_all, newgid_all
     real vector H0diff_r, Hi_r, Di_r, offset_r
     real scalar nt_att_r, nt_acc_r, nb_att_r, nb_acc_r, nsq_att_r, nsq_acc_r
 
-    ridx_all   = J(0,1,.)
-    newgid_all = J(0,1,.)
-    for (slot=1; slot<=G; slot++) {
-        ridx_c     = asarray(clus_rows, draw[slot])
-        ridx_all   = ridx_all \ ridx_c
-        newgid_all = newgid_all \ J(rows(ridx_c),1,slot)
-    }
+    stcoxem_resample(draw, ord, info, G, ridx_all, newgid_all)
     stcoxem_em_core(t0[ridx_all], t[ridx_all], d[ridx_all], wt[ridx_all],
         newgid_all, G, strat[ridx_all], S,
         (p>0 ? X[ridx_all,.] : J(rows(ridx_all),0,.)), p, zbar, rows(ridx_all),
@@ -2900,7 +2920,8 @@ void stcoxem_par_worker(string scalar dir, real scalar w, real scalar limit)
     real matrix D, X
     real vector beta0, beta_r
     string scalar go, b, last, rs
-    transmorphic clus_rows
+    real vector ord
+    real matrix info
 
     fh   = fopen(dir + "/data", "r")
     sc   = fgetmatrix(fh)
@@ -2921,7 +2942,7 @@ void stcoxem_par_worker(string scalar dir, real scalar w, real scalar limit)
     ltol      = sc[9]
     accelmode = sc[10]
     theta0    = (sc[11] ? sc[12] : 0.5)
-    clus_rows = stcoxem_clusrows(D[.,5], G)
+    stcoxem_clusrows(D[.,5], ord, info)
     fh = fopen(dir + "/ready_" + strofreal(w), "w")
     fclose(fh)
 
@@ -2941,7 +2962,7 @@ void stcoxem_par_worker(string scalar dir, real scalar w, real scalar limit)
         }
         if (r < .) {
             rs = strofreal(r, "%12.0f")
-            stcoxem_boot_rep(stcoxem_par_get(dir + "/task_" + rs), clus_rows, G,
+            stcoxem_boot_rep(stcoxem_par_get(dir + "/task_" + rs), ord, info, G,
                 D[.,1], D[.,2], D[.,3], D[.,4], D[.,6], S, X, p, zbar,
                 maxiter, coxiter, tol, ltol, accelmode, beta0, theta0,
                 beta_r, theta_r, iter_r, converged_r)
@@ -3120,13 +3141,16 @@ void stcoxem_driver(
     //      hrel1=0.01 and hrel2=0.005 (x theta); refits use a dedicated
     //      tight tolerance tol_pl; the CENTER point is refit at tol_pl too.
     //      Reported (Richardson-extrapolated) only if both curvatures are
-    //      negative and agree within 25%; otherwise missing, with the raw
-    //      numbers printed. ----
+    //      negative and agree within 25%; otherwise missing. Also missing
+    //      (r(theta_rise) = 1) when theta is not at a maximum: ll falls in
+    //      theta there, and the parabola through the three points has its
+    //      top at or below 0 (or no top). The maximum is then at theta = 0,
+    //      or not reached, and a curvature gives no standard error. ----
     if (doplse) {
         real scalar hrel1, hrel2, h1, h2, tol_pl
         real scalar ll_p1, ll_m1, ll_p2, ll_m2
         real scalar conv_p1, conv_m1, conv_p2, conv_m2, n_prof_nonconv
-        real scalar D1, D2, Drich, reldiff, se_theta_profile
+        real scalar D1, D2, Drich, reldiff, se_theta_profile, slope, rise
         real vector beta_p1, beta_m1, beta_p2, beta_m2
 
         hrel1 = 0.01
@@ -3180,6 +3204,14 @@ void stcoxem_driver(
         else {
             se_theta_profile = .
         }
+        slope = (ll_p2 - ll_m2) / (2*h2)
+        rise  = 0
+        if (slope < 0) {
+            if (D2 >= 0) rise = 1
+            else         rise = (theta - slope/D2 <= 0)
+        }
+        if (rise) se_theta_profile = .
+        st_numscalar("r(theta_rise)", rise)
         st_numscalar("r(se_theta_profile)", se_theta_profile)
         st_numscalar("r(theta_profile_nonconv)", n_prof_nonconv)
     }
@@ -3411,7 +3443,8 @@ void stcoxem_driver(
         real scalar n_maxiter, n_badtheta, n_badbeta, sum_iter
         real vector theta_all, iter_all, outcome_all
         real matrix beta_all
-        transmorphic clus_rows
+        real vector bord
+        real matrix binfo
 
         if (bsseed >= 0) rseed(bsseed)
 
@@ -3446,7 +3479,7 @@ void stcoxem_driver(
         }
         n_par = sum(par[.,1])
         if (n_par < reps) {
-            clus_rows = stcoxem_clusrows(gidx, G)
+            stcoxem_clusrows(gidx, bord, binfo)
             if (st_local("bs_procs") != "0") stata("quietly set processors 1")
         }
 
@@ -3461,7 +3494,7 @@ void stcoxem_driver(
                 beta_r      = (p>0 ? par[|rep,6 \ rep,5+p|]' : J(0,1,.))
             }
             else {
-                stcoxem_boot_rep(draw, clus_rows, G, t0, t, d, wt, strat, S, X, p, zbar,
+                stcoxem_boot_rep(draw, bord, binfo, G, t0, t, d, wt, strat, S, X, p, zbar,
                     maxiter, coxiter, tol, ltol, accelmode,
                     (usebswarm ? beta : J(p,1,0)), (usebswarm ? theta : 0.5),
                     beta_r, theta_r, iter_r, converged_r)

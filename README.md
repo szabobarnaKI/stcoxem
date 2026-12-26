@@ -1,6 +1,6 @@
 # stcoxem
 
-**Version 1.2.0** (22 December 2026)  
+**Version 1.2.1** (26 December 2026)  
 Author: Barna Szabo-Soderberg, Karolinska Institutet
 
 `stcoxem` fits the Cox proportional hazards model with a shared gamma frailty,

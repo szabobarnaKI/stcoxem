@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.2.0  22dec2026}{...}
+{* *! version 1.2.1  26dec2026}{...}
 {vieweralsosee "stcoxem" "help stcoxem"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox postestimation" "help stcox_postestimation"}{...}

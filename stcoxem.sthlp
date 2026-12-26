@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.2.0  22dec2026}{...}
+{* *! version 1.2.1  26dec2026}{...}
 {vieweralsosee "stcoxem postestimation" "help stcoxem_postestimation"}{...}
 {vieweralsosee "" "--"}{...}
 {vieweralsosee "[ST] stcox" "help stcox"}{...}
@@ -285,7 +285,9 @@ treats the baseline hazard as known (see
 {help stcoxem##methods:Methods and formulas}); the profile-likelihood value
 agrees with {cmd:stcox, shared()}. Both are stored, in {cmd:e(se_theta)} and
 {cmd:e(se_theta_oim)}; {cmd:e(se_theta_source)} records which one
-{cmd:e(se_theta)} holds. The standard errors of b are not affected. Under
+{cmd:e(se_theta)} holds. If the log likelihood still rises toward theta=0 where the fit stopped, no standard error
+of theta is reported by default (see {help stcoxem##rem_theta:Standard error of theta}). The
+standard errors of b are not affected. Under
 {cmd:vce(bootstrap)} the standard error of theta is the bootstrap one, and
 under {cmd:vce(none)} there is none.
 
@@ -294,7 +296,8 @@ under {cmd:vce(none)} there is none.
 {opt level()} of the fit, found by refitting the model at fixed values of
 theta and inverting the likelihood-ratio test. It is shown in the theta row
 of the table and stored in {cmd:e(theta_pl_lower)} and
-{cmd:e(theta_pl_upper)}. It requires many refits.
+{cmd:e(theta_pl_upper)}. A lower limit of 1e-6, the smallest value tried, means that the interval reaches theta=0. It
+requires many refits.
 
 {phang}
 {opt nolrtest} suppresses the likelihood-ratio test of theta=0, which
@@ -503,6 +506,12 @@ observed-information value ({cmd:e(se_theta_oim)}, or {cmd:e(se_theta)} with
 rely on normality, use {opt plci}; theta is bounded at 0, and its sampling
 distribution is skewed when it is small.
 
+{pstd}
+When the data show no frailty, the log likelihood is highest at theta=0. The EM algorithm then moves theta slowly
+toward 0 and usually stops at {opt maxiter()} with a small positive value. The curvature at that value is not a
+standard error, so {cmd:e(se_theta)} is missing, a note says so, and
+{cmd:e(se_theta_source)} is {cmd:none ...}. Use the likelihood-ratio test of theta=0 and {opt plci} instead.
+
 {marker rem_ll}{...}
 {title:Log likelihood and tests}
 
@@ -626,7 +635,8 @@ variation, theta approaches 0 and EM converges slowly; check
 {synopt:{cmd:e(chi2_c)}}chi-squared, LR test of theta=0{p_end}
 {synopt:{cmd:e(p_c)}}p-value, LR test of theta=0{p_end}
 {synopt:{cmd:e(theta)}}frailty variance theta{p_end}
-{synopt:{cmd:e(se_theta)}}standard error of theta{p_end}
+{synopt:{cmd:e(se_theta)}}standard error of theta (missing if the log likelihood
+still rises toward theta=0){p_end}
 {synopt:{cmd:e(se_theta_oim)}}observed-information standard error of
 theta{p_end}
 {synopt:{cmd:e(se_theta_profile)}}profile-likelihood standard error of theta
@@ -688,7 +698,8 @@ b{p_end}
 {synopt:{cmd:e(clustvar)}}name of cluster variable{p_end}
 {synopt:{cmd:e(vce)}}{it:vcetype} specified in {cmd:vce()}{p_end}
 {synopt:{cmd:e(vcetype)}}title used to label Std. err.{p_end}
-{synopt:{cmd:e(se_theta_source)}}source of {cmd:e(se_theta)}: {cmd:plse}, {cmd:oim ...}, or {cmd:bootstrap}{p_end}
+{synopt:{cmd:e(se_theta_source)}}source of {cmd:e(se_theta)}: {cmd:plse}, {cmd:oim ...}, {cmd:none ...}, or
+{cmd:bootstrap}{p_end}
 {synopt:{cmd:e(chi2type)}}{cmd:Wald}{p_end}
 {synopt:{cmd:e(accelerate)}}EM acceleration method{p_end}
 {synopt:{cmd:e(boot_start)}}{cmd:cold} or {cmd:warm} ({cmd:vce(bootstrap)}){p_end}
@@ -798,8 +809,8 @@ Cox model based on the EM algorithm. {it:Biometrics} 48: 795-806.
 {marker linwei1989}{...}
 {phang}
 Lin, D. Y., and L. J. Wei. 1989. The robust inference for the Cox
-proportional hazards model. {it:Journal of the American Statistical
-Association} 84: 1074-1078.
+proportional hazards model.
+{it:Journal of the American Statistical Association} 84: 1074-1078.
 
 {marker louis1982}{...}
 {phang}
